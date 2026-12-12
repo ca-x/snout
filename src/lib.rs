@@ -15,4 +15,5 @@ pub mod skin;
 pub mod types;
 pub mod updater;
 
+#[cfg(feature = "tui")]
 mod ui;

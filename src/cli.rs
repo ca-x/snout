@@ -1,7 +1,9 @@
 use crate::i18n::{L10n, Lang};
 use crate::report::Report as CliReport;
 use crate::types::Schema;
-use crate::{config, custom, feedback, types, ui, updater};
+#[cfg(feature = "tui")]
+use crate::ui;
+use crate::{config, custom, feedback, types, updater};
 use clap::{ArgAction, ArgGroup, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, shells};
 use std::process::ExitCode;
@@ -389,7 +391,10 @@ async fn execute(cli: Cli) -> anyhow::Result<bool> {
     }
 
     if cli.init {
+        #[cfg(feature = "tui")]
         ui::wizard::run_init_wizard(cli.lang.as_deref()).await?;
+        #[cfg(not(feature = "tui"))]
+        anyhow::bail!("The setup wizard requires the tui feature");
     } else if cli.update
         || cli.scheme
         || cli.dict
@@ -504,9 +509,13 @@ async fn execute(cli: Cli) -> anyhow::Result<bool> {
         return finish_cli_action(cli.json, command, schema, results);
     } else {
         // 默认启动 TUI
+        #[cfg(feature = "tui")]
         ui::app::run_tui().await?;
+        #[cfg(not(feature = "tui"))]
+        anyhow::bail!("Interactive mode requires the tui feature");
     }
 
+    #[cfg(feature = "tui")]
     Ok(true)
 }
 

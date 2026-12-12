@@ -4,7 +4,8 @@
 
 # snout desktop
 
-A native Rust input-method workbench built with NSH 0.4.0. No webview, JavaScript
+A native Rust input-method workbench built with NSH 0.9.0 and
+[NSH Longbridge](https://longbridge.github.io/nsh-longbridge/). No webview, JavaScript
 runtime, browser assets, or native dependencies are added to the root CLI package.
 This directory is a separate Cargo workspace; it consumes `snout` through a path
 dependency.
@@ -124,7 +125,7 @@ it; fixed-rounding themes do not pretend to offer a toggle.
   cancellation checkpoint. There is no timeout that abandons such work. A hung
   hook can therefore keep the process alive; hooks should not launch detached
   background jobs whose lifetime they do not wait for.
-- NSH 0.4.0's published native runner sources return process ownership normally:
+- The native runners must return process ownership normally:
   Linux returns from GTK's application run; Windows joins its native UI/message
   loop thread; macOS intercepts `applicationShouldTerminate`, returns
   `TerminateCancel`, stops/wakes AppKit's event loop, and returns from `run_app`.
@@ -159,8 +160,9 @@ it; fixed-rounding themes do not pretend to offer a toggle.
   is needed. GitHub HTTPS is the trust root; these manifests are not independently signed.
   macOS packaging applies ad-hoc signing so installer validation can run; Developer ID
   signing/notarization is still needed for trusted distribution to other Macs.
-- The UI/engine remains on NSH 0.4.0. The independent `nsh-updater` 0.5.0 has no
-  UI/engine dependency and requires Rust 1.97 or newer to build the desktop.
+- The desktop pins NSH and `nsh-updater` to 0.9.0. Snout checks the manifest
+  application ID before the updater evaluates the version and platform.
+  The desktop consumes the shared library without its default `tui` feature.
 
 ## Verification
 

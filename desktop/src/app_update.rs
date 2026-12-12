@@ -35,6 +35,12 @@ pub(crate) struct Updater {
     executable: Option<PathBuf>,
 }
 
+fn check_manifest(config: &nsh_updater::Config, bytes: &[u8]) -> Result<Option<Available>> {
+    let manifest: nsh_updater::Manifest = serde_json::from_slice(bytes)?;
+    ensure!(manifest.id == APP_ID, "Unexpected desktop application ID");
+    Ok(config.check(bytes, None, &nsh_updater::platform())?)
+}
+
 fn update_config() -> nsh_updater::Config {
     let mut config = nsh_updater::Config::default();
     config.id = APP_ID.into();
@@ -165,7 +171,7 @@ impl Updater {
         let config = update_config();
         let client = http_client(settings)?;
         let bytes = fetch(&client, &config.manifest_url(), MAX_MANIFEST, cancel).await?;
-        self.state.available = config.check(&bytes, None, &nsh_updater::platform())?;
+        self.state.available = check_manifest(&config, &bytes)?;
         self.state.checked = true;
         Ok(())
     }
@@ -413,34 +419,20 @@ mod tests {
         let mut manifest = serde_json::json!({"id": APP_ID, "version": "99.0.0", "platforms": {
             nsh_updater::platform(): {"url": "snout.tar.gz", "size": 3, "sha256": nsh_updater::sha256(b"abc")}
         }});
-        let available = config
-            .check(
-                &serde_json::to_vec(&manifest).unwrap(),
-                None,
-                &nsh_updater::platform(),
-            )
+        let available = check_manifest(&config, &serde_json::to_vec(&manifest).unwrap())
             .unwrap()
             .unwrap();
         let mut download = Download::new(available.sha256.as_deref().unwrap(), available.size);
         download.update(b"bad").unwrap();
         assert!(download.finish().is_err());
         manifest["version"] = env!("CARGO_PKG_VERSION").into();
-        assert!(config
-            .check(
-                &serde_json::to_vec(&manifest).unwrap(),
-                None,
-                &nsh_updater::platform()
-            )
-            .unwrap()
-            .is_none());
+        assert!(
+            check_manifest(&config, &serde_json::to_vec(&manifest).unwrap())
+                .unwrap()
+                .is_none()
+        );
         manifest["id"] = "other.app".into();
-        assert!(config
-            .check(
-                &serde_json::to_vec(&manifest).unwrap(),
-                None,
-                &nsh_updater::platform()
-            )
-            .is_err());
+        assert!(check_manifest(&config, &serde_json::to_vec(&manifest).unwrap()).is_err());
     }
 
     #[cfg(target_os = "linux")]

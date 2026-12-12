@@ -64,7 +64,7 @@ pub struct Snapshot {
     pub revision: u64,
     pub paths: Option<Paths>,
     pub engines: Vec<String>,
-    pub versions: Vec<(String, String)>,
+    pub versions: Vec<Option<String>>,
     pub diagnosis: String,
     pub proxy: String,
     pub candidate_size: Result<Option<u8>, String>,
@@ -641,19 +641,19 @@ impl WorkerEnvironment {
     }
 }
 
-fn record_version(path: PathBuf, warnings: &mut Vec<String>) -> String {
+fn record_version(path: PathBuf, warnings: &mut Vec<String>) -> Option<String> {
     if !path.exists() {
-        return "Not installed / 未安装".into();
+        return None;
     }
     match std::fs::read(&path)
         .context("read version record")
         .and_then(|bytes| {
             serde_json::from_slice::<UpdateRecord>(&bytes).context("parse version record")
         }) {
-        Ok(record) => format!("{} · {}", record.tag, record.apply_time),
+        Ok(record) => Some(format!("{} · {}", record.tag, record.apply_time)),
         Err(error) => {
             warnings.push(format!("{}: {error}", path.display()));
-            "Unavailable / 无法读取".into()
+            Some(String::new())
         }
     }
 }
@@ -692,13 +692,12 @@ fn snapshot(manager: &Manager, environment: &WorkerEnvironment, revision: u64) -
     let lang = Lang::from_str(&config.language);
     let mut versions = Vec::new();
     let mut warnings = Vec::new();
-    for (name, path) in [
-        ("Scheme / 方案", manager.scheme_record_path()),
-        ("Dictionary / 词库", manager.dict_record_path()),
-        ("Model / 模型", manager.model_record_path()),
+    for path in [
+        manager.scheme_record_path(),
+        manager.dict_record_path(),
+        manager.model_record_path(),
     ] {
-        let version = record_version(path, &mut warnings);
-        versions.push((name.into(), version));
+        versions.push(record_version(path, &mut warnings));
     }
     let fcitx_supported = matches!(environment.appearance, Some(AppearanceTarget::Fcitx5Theme));
     let fcitx_selection = if fcitx_supported {

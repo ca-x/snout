@@ -6,18 +6,18 @@ use crate::theme::{
 };
 use base64::prelude::*;
 use nsh_base::theme;
-use nsh_base::{button, input, progress, select, switch, tab, tabs, SelectItem, SelectValue};
+use nsh_base::{button, input, progress, tab, tabs, SelectItem, SelectValue};
 use nsh_core::animation::{KeyframeTiming, MotionChannel, MotionSpec};
 use nsh_core::element::{on_key, ImageSrc};
 use nsh_core::file_dialog::SaveDialog;
 use nsh_core::prelude::*;
+use nsh_longbridge::{switch, ButtonVariant};
 use snout::application::{self, UpdateAction};
 use snout::cli::CompletionShell;
 use snout::i18n::Lang;
 use snout::skin;
 use snout::types::{Config, Schema};
 use std::collections::HashSet;
-use std::rc::Rc;
 use std::time::Duration;
 
 mod personalization;
@@ -32,20 +32,6 @@ pub struct AppProps {
     #[prop(default)]
     pub cache_path: Prop<SharedString>,
 }
-
-trait ComponentTestId: ComponentBuilder {
-    fn test_id(mut self, id: &str) -> Self {
-        let element = self.__element();
-        let initial = ComponentElement::__new(
-            <<Self::Component as Component>::Props as nsh_core::element::Props>::initial(),
-        );
-        let original = std::mem::replace(element, initial);
-        *element = original.test_id(id);
-        self
-    }
-}
-
-impl<Builder: ComponentBuilder> ComponentTestId for Builder {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -425,13 +411,6 @@ fn reveal() -> Motion {
     )
 }
 
-fn heading(ui: Ui, en: &'static str, zh: &'static str) -> AnyElement {
-    text(move || ui.tr(en, zh))
-        .text_size(px(20.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .into_element()
-}
-
 fn section(ui: Ui, en: &'static str, zh: &'static str) -> View {
     view()
         .gap_4()
@@ -462,41 +441,15 @@ fn styled_action(
     ui: Ui,
     style: ButtonStyle,
     enabled: impl Fn() -> bool + 'static,
-) -> nsh_base::ButtonElement {
-    button()
+) -> nsh_longbridge::ButtonElement {
+    nsh_longbridge::button()
         .disabled(move || ui.locked() || !enabled())
-        .px_4()
-        .py_2()
-        .min_h(px(38.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(move || match style {
-            ButtonStyle::Primary => accent(),
-            ButtonStyle::Quiet => canvas().opacity(0.0),
-            ButtonStyle::Destructive => danger(),
-            ButtonStyle::Secondary => line(),
+        .variant(match style {
+            ButtonStyle::Primary => ButtonVariant::Default,
+            ButtonStyle::Quiet => ButtonVariant::Ghost,
+            ButtonStyle::Destructive => ButtonVariant::Destructive,
+            ButtonStyle::Secondary => ButtonVariant::Outline,
         })
-        .bg(move || match style {
-            ButtonStyle::Primary => accent(),
-            ButtonStyle::Quiet => canvas().opacity(0.0),
-            _ => surface(),
-        })
-        .text_color(move || match style {
-            ButtonStyle::Primary => on_accent(),
-            ButtonStyle::Destructive => danger(),
-            _ => ink(),
-        })
-        .focus(|style| {
-            style
-                .outline(px(2.0))
-                .outline_color(accent)
-                .outline_offset(px(2.0))
-        })
-        .hover(|state| state.opacity(0.88))
-        .transition_colors()
-        .duration(120.0)
-        .active(|style| style.opacity(0.75))
-        .disabled_style(|style| style.opacity(0.45))
 }
 
 fn action_enabled(
@@ -510,7 +463,7 @@ fn action_enabled(
 ) -> AnyElement {
     styled_action(ui, style, enabled)
         .test_id(id)
-        .on_press(run)
+        .on_press(move |_: &_| run())
         .child(
             text(move || ui.tr(en, zh))
                 .text_size(px(14.0))
@@ -532,28 +485,14 @@ fn field(
         .gap_2()
         .child(caption(ui, en, zh))
         .child(
-            input()
+            nsh_longbridge::input()
                 .test_id(id)
-                .label(move || SharedString::from(ui.tr(en, zh)))
-                .value(move || ui.draft.with(&get))
+                .accessibility_label(move || Some(ui.tr(en, zh).into()))
+                .value(move || Some(ui.draft.with(&get).into()))
                 .masked(secret)
-                .auto_correct(false)
+                .auto_correct(Some(false))
                 .disabled(move || ui.locked())
-                .on_change(move |value: &str| ui.edit(|config| set(config, value.into())))
-                .min_h(px(38.0))
-                .px_3()
-                .text_size(px(14.0))
-                .bg(surface)
-                .text_color(ink)
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(line)
-                .focus(|style| {
-                    style
-                        .outline(px(2.0))
-                        .outline_color(accent)
-                        .outline_offset(px(2.0))
-                }),
+                .on_change(move |value: &String| ui.edit(|config| set(config, value.clone()))),
         )
         .into_element()
 }
@@ -566,13 +505,14 @@ fn toggle(
     get: impl Fn(&Config) -> bool + 'static,
     set: impl Fn(&mut Config, bool) + 'static,
 ) -> AnyElement {
-    switch().test_id(id).checked(move || ui.draft.with(&get)).disabled(move || ui.locked())
+    switch()
+        .test_id(id)
+        .checked(move || ui.draft.with(&get))
+        .disabled(move || ui.locked())
         .accessibility_label(move || Some(ui.tr(en, zh).into()))
-        .app_class(Some(SharedString::from("flex-row items-center gap-3 py-2 focus:outline-2 focus:outline-ring focus:outline-offset-2 disabled:opacity-50")))
-        .track_class("w-9 h-5 rounded-full bg-switch-track checked:bg-primary transition-colors duration-150")
-        .thumb_class("w-4 h-4 mt-0.5 ml-0.5 rounded-full bg-switch-thumb checked:bg-primary-foreground checked:translate-x-4 transition-transform duration-150")
         .on_change(move |checked: &bool| ui.edit(|config| set(config, *checked)))
-        .child(text(move || ui.tr(en, zh)).text_size(px(14.0))).into_element()
+        .child(text(move || ui.tr(en, zh)).text_size(px(14.0)))
+        .into_element()
 }
 
 fn picker(
@@ -584,25 +524,27 @@ fn picker(
     get: impl Fn() -> String + 'static,
     set: impl Fn(String) + 'static,
 ) -> AnyElement {
-    let get = Rc::new(get);
-    let current = get.clone();
-    let titles = items.clone();
     view()
         .gap_2()
         .child(caption(ui, en, zh))
         .child(
-            select()
+            nsh_longbridge::select()
                 .test_id(id)
+                .w_full()
+                .trigger_class("w-full")
+                .trigger_test_id(format!("{id}-trigger"))
                 .items(
                     items
                         .into_iter()
                         .map(|(value, title)| SelectItem::new(value, title))
                         .collect::<Vec<_>>(),
                 )
-                .value(move || SelectValue::from(current()))
+                .value(move || SelectValue::from(get()))
                 .disabled(move || ui.locked())
                 .searchable(true)
-                .search_placeholder(move || Some(ui.tr("Search options", "搜索选项").into()))
+                .search_placeholder(move || {
+                    Some(format!("{} {}", ui.tr("Search", "搜索"), ui.tr(en, zh)).into())
+                })
                 .empty(
                     text(move || ui.tr("No matching options", "没有匹配的选项"))
                         .px_3()
@@ -610,54 +552,7 @@ fn picker(
                         .text_color(muted)
                         .text_size(px(13.0)),
                 )
-                .search_accessibility_label(move || {
-                    Some(format!("{} {}", ui.tr("Search", "搜索"), ui.tr(en, zh)).into())
-                })
                 .accessibility_label(move || Some(ui.tr(en, zh).into()))
-                .popup_class("rounded-lg border border-border bg-popover p-1")
-                .item_class(
-                    "px-3 py-2 text-sm text-popover-foreground focus:bg-accent selected:bg-accent",
-                )
-                .search_class("px-3 py-2 text-sm bg-popover text-popover-foreground")
-                .trigger(
-                    view()
-                        .test_id(&format!("{id}-trigger"))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .px_3()
-                        .min_h(px(38.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(line)
-                        .bg(surface)
-                        .focus(|style| {
-                            style
-                                .outline(px(2.0))
-                                .outline_color(accent)
-                                .outline_offset(px(2.0))
-                        })
-                        .child(
-                            text({
-                                let get = get.clone();
-                                let titles = titles.clone();
-                                move || {
-                                    let value = get();
-                                    titles
-                                        .iter()
-                                        .find(|(key, _)| key == &value)
-                                        .map(|(_, title)| title.clone())
-                                        .unwrap_or_else(|| "—".into())
-                                }
-                            })
-                            .text_size(px(14.0))
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .number_of_lines(1),
-                        )
-                        .child(text("⌄").text_color(muted)),
-                )
                 .on_change(move |value: &Option<SharedString>| {
                     if let Some(value) = value {
                         set(value.to_string());
@@ -736,6 +631,12 @@ fn new_ui(controller: Controller) -> Ui {
 
 #[component]
 pub fn App(props: AppProps) -> impl IntoElement {
+    nsh_core::element::desktop::window()
+        .id("main")
+        .content(move || workbench(props.clone()))
+}
+
+fn workbench(props: AppProps) -> AnyElement {
     crate::theme::install();
     let paths = (!props.config_path.get().is_empty()).then(|| Paths {
         config: props.config_path.get().to_string().into(),
@@ -767,7 +668,7 @@ pub fn App(props: AppProps) -> impl IntoElement {
     }
     set_interval(Duration::from_millis(60), move || {
         if ui.state.with(|state| state.app_update.installed) {
-            nsh_core::element::desktop::close_window();
+            nsh_core::element::desktop::main_window().close();
             return;
         }
         if live
@@ -924,10 +825,10 @@ fn icon(page: Page) -> AnyElement {
 fn sidebar(ui: Ui) -> AnyElement {
     let mut sidebar = view()
         .test_id("workspace-sidebar")
-        .w(px(208.0))
+        .w(px(192.0))
         .flex_shrink_0()
-        .p_4()
-        .gap_2()
+        .p_3()
+        .gap_1()
         .bg(sidebar_surface)
         .border_r_1()
         .border_color(line)
@@ -936,15 +837,16 @@ fn sidebar(ui: Ui) -> AnyElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .py_4()
-                .mb_4()
+                .px_2()
+                .py_3()
+                .mb_3()
                 .child(
                     image(format!(
                         "data:image/png;base64,{}",
                         BASE64_STANDARD.encode(include_bytes!("../assets/logo.png"))
                     ))
                     .test_id("brand-logo")
-                    .size(px(48.0))
+                    .size(px(36.0))
                     .flex_shrink_0()
                     .object_fit(ResizeMode::Contain)
                     .label("snout"),
@@ -954,7 +856,7 @@ fn sidebar(ui: Ui) -> AnyElement {
                         .gap_1()
                         .child(
                             text("snout")
-                                .text_size(px(22.0))
+                                .text_size(px(18.0))
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(caption(ui, "Rime workbench", "Rime 工作台")),
@@ -977,8 +879,8 @@ fn sidebar(ui: Ui) -> AnyElement {
                 .items_center()
                 .gap_3()
                 .px_3()
-                .min_h(px(42.0))
-                .rounded(px(8.0))
+                .min_h(px(38.0))
+                .rounded(px(6.0))
                 .bg(move || {
                     if ui.page.get() == page {
                         selection()
@@ -1001,7 +903,7 @@ fn sidebar(ui: Ui) -> AnyElement {
                         .outline_offset(px(2.0))
                 })
                 .transition_colors()
-                .duration(140.0)
+                .duration(120.0)
                 .active(|style| style.opacity(0.7))
                 .on_press(move || {
                     ui.navigate(page);
@@ -1017,19 +919,22 @@ fn sidebar(ui: Ui) -> AnyElement {
     sidebar
         .child(view().flex_1())
         .child(
-            text(format!("snout desktop  {}", env!("CARGO_PKG_VERSION")))
+            text(format!("snout  {}", env!("CARGO_PKG_VERSION")))
                 .px_3()
                 .pt_3()
                 .text_color(muted)
-                .text_size(px(11.0)),
+                .text_size(px(12.0)),
         )
         .into_element()
 }
 
 fn header(ui: Ui) -> AnyElement {
     view()
+        .flex_row()
+        .items_center()
+        .justify_between()
         .px_6()
-        .py_4()
+        .py_3()
         .bg(surface)
         .border_b_1()
         .border_color(line)
@@ -1041,9 +946,23 @@ fn header(ui: Ui) -> AnyElement {
                 Page::Settings => ui.tr("Settings", "设置"),
                 Page::Activity => ui.tr("Activity", "活动"),
             })
-            .text_size(px(22.0))
+            .text_size(px(20.0))
             .font_weight(FontWeight::SEMIBOLD),
         )
+        .child(when(
+            move || ui.page.get() == Page::Overview,
+            move || {
+                action_enabled(
+                    ui,
+                    "check-updates",
+                    "Check for updates",
+                    "检查更新",
+                    ButtonStyle::Secondary,
+                    move || !ui.dirty.get(),
+                    move || ui.send(Command::CheckUpdates),
+                )
+            },
+        ))
         .into_element()
 }
 
@@ -1126,7 +1045,7 @@ fn draft_bar(ui: Ui) -> AnyElement {
                         styled_action(ui, ButtonStyle::Primary, || true)
                             .test_id("initialize-scheme")
                             .element_ref(&ui.install_ref)
-                            .on_press(move || ui.request(Pending::Install))
+                            .on_press(move |_: &_| ui.request(Pending::Install))
                             .child(
                                 text(move || {
                                     if ui.dirty.get() {
@@ -1470,80 +1389,47 @@ fn confirmation(ui: Ui) -> AnyElement {
 
 fn overview(ui: Ui) -> AnyElement {
     view()
-        .gap_5()
+        .gap_4()
         .child(
             view()
                 .test_id("scheme-summary")
-                .p_6()
-                .gap_4()
-                .rounded(px(12.0))
-                .bg(surface)
-                .border_1()
-                .border_color(line)
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
                 .child(
                     view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
+                        .flex_1()
+                        .min_w(px(240.0))
+                        .gap_1()
                         .child(caption(ui, "Selected scheme", "所选方案"))
                         .child(
-                            text(move || ui.tr("RIME", "RIME"))
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(accent)
-                                .px_3()
-                                .py_1()
-                                .rounded_full()
-                                .bg(selection),
+                            text(move || {
+                                ui.state.with(|state| {
+                                    state
+                                        .config
+                                        .as_ref()
+                                        .map(|config| {
+                                            config
+                                                .schema
+                                                .display_name_lang(Lang::from_str(&config.language))
+                                        })
+                                        .unwrap_or_default()
+                                })
+                            })
+                            .text_size(px(24.0))
+                            .font_weight(FontWeight::SEMIBOLD),
                         ),
                 )
-                .child(
-                    text(move || {
-                        ui.state.with(|state| {
-                            state
-                                .config
-                                .as_ref()
-                                .map(|config| {
-                                    config
-                                        .schema
-                                        .display_name_lang(Lang::from_str(&config.language))
-                                })
-                                .unwrap_or_default()
-                        })
-                    })
-                    .text_size(px(28.0))
-                    .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(caption(
+                .child(action_enabled(
                     ui,
-                    "Keep your scheme, dictionary and language model up to date.",
-                    "一起维护方案、词库与语言模型，让输入保持顺手。",
-                ))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap_3()
-                        .child(action_enabled(
-                            ui,
-                            "update-all",
-                            "Update all…",
-                            "更新全部…",
-                            ButtonStyle::Primary,
-                            move || !ui.dirty.get() && !update_experience::all_current(ui),
-                            move || ui.request(Pending::Update(UpdateAction::All)),
-                        ))
-                        .child(action_enabled(
-                            ui,
-                            "check-updates",
-                            "Check for updates",
-                            "检查更新",
-                            ButtonStyle::Secondary,
-                            move || !ui.dirty.get(),
-                            move || ui.send(Command::CheckUpdates),
-                        )),
-                ),
+                    "update-all",
+                    "Update all…",
+                    "更新全部…",
+                    ButtonStyle::Primary,
+                    move || !ui.dirty.get() && !update_experience::all_current(ui),
+                    move || ui.request(Pending::Update(UpdateAction::All)),
+                )),
         )
         .child(when(
             move || ui.state.with(|state| state.countdown.is_some()),
@@ -1570,7 +1456,6 @@ fn overview(ui: Ui) -> AnyElement {
                     ))
             },
         ))
-        .child(heading(ui, "Components", "组件状态"))
         .child(update_experience::component_cards(ui))
         .child(
             section(ui, "Engine & Rime setup", "输入引擎与 Rime 设置")
@@ -2110,7 +1995,7 @@ fn local_themes(ui: Ui) -> AnyElement {
         .child(appearance_guard(ui))
         .child(theme_filter(ui, false))
         .child(
-            virtual_list(
+            list(
                 move || rows.with(Vec::len),
                 move |at| {
                     dynamic(move || {
@@ -2211,7 +2096,7 @@ fn theme_market(ui: Ui) -> AnyElement {
                 )),
         )
         .child(
-            virtual_list(
+            list(
                 move || rows.with(Vec::len),
                 move |at| {
                     dynamic(move || {
@@ -2328,11 +2213,6 @@ fn rounding(ui: Ui, id: &'static str, light: bool) -> AnyElement {
                         ui.dark_round.get()
                     }
                 })
-                .app_class(Some(SharedString::from(
-                    "flex-row items-center gap-3 py-2 focus:outline-2 focus:outline-ring focus:outline-offset-2",
-                )))
-                .track_class("w-9 h-5 rounded-full bg-switch-track checked:bg-primary transition-colors duration-150")
-                .thumb_class("w-4 h-4 mt-0.5 ml-0.5 rounded-full bg-switch-thumb checked:bg-primary-foreground checked:translate-x-4 transition-transform duration-150")
                 .on_change(move |checked: &bool| {
                     if light {
                         ui.light_round.set(*checked)
@@ -2340,7 +2220,20 @@ fn rounding(ui: Ui, id: &'static str, light: bool) -> AnyElement {
                         ui.dark_round.set(*checked)
                     }
                 })
-                .child(text(move || ui.tr(if light { "Light theme rounded corners" } else { "Dark theme rounded corners" }, if light { "亮色主题圆角" } else { "暗色主题圆角" })))
+                .child(text(move || {
+                    ui.tr(
+                        if light {
+                            "Light theme rounded corners"
+                        } else {
+                            "Dark theme rounded corners"
+                        },
+                        if light {
+                            "亮色主题圆角"
+                        } else {
+                            "暗色主题圆角"
+                        },
+                    )
+                }))
         },
     )
     .into_element()
@@ -2357,11 +2250,6 @@ fn builtin_appearance(ui: Ui) -> AnyElement {
                 .test_id(&format!("skin-{key}"))
                 .disabled(move || ui.locked())
                 .checked(move || ui.selected_skins.with(|keys| keys.contains(&checked_key)))
-                .app_class(Some(SharedString::from(
-                    "flex-row items-center gap-3 py-2 focus:outline-2 focus:outline-ring focus:outline-offset-2",
-                )))
-                .track_class("w-9 h-5 rounded-full bg-switch-track checked:bg-primary transition-colors duration-150")
-                .thumb_class("w-4 h-4 mt-0.5 ml-0.5 rounded-full bg-switch-thumb checked:bg-primary-foreground checked:translate-x-4 transition-transform duration-150")
                 .on_change(move |checked: &bool| {
                     ui.selected_skins.update(|keys| {
                         if *checked {
@@ -2412,31 +2300,168 @@ fn builtin_appearance(ui: Ui) -> AnyElement {
 }
 
 fn settings(ui: Ui) -> AnyElement {
-    view().flex_row().flex_wrap().items_start().gap_6()
-        .child(section(ui, "Application updates", "程序更新").min_w(px(300.0)).flex_1()
-            .child(text(format!("snout {}", env!("CARGO_PKG_VERSION"))).text_size(px(14.0)))
-            .child(text(move || ui.state.with(|state| {
-                if let Some(reason) = &state.app_update.disabled { reason.clone() }
-                else if let Some(update) = &state.app_update.available { format!("{} {}", ui.tr("Available:", "可用版本："), update.version) }
-                else if state.app_update.checked { ui.tr("You are up to date.", "当前已是最新版本。").into() }
-                else { ui.tr("Portable builds check on launch. Installation requires confirmation.", "便携版启动时检查更新，安装前需要确认。").into() }
-            })).test_id("app-update-status").text_size(px(14.0)).text_color(muted))
-            .child(action_enabled(ui, "check-app-update", "Check for app updates", "检查程序更新", ButtonStyle::Secondary,
-                move || !ui.locked() && !ui.dirty.get() && ui.state.with(|state| state.app_update.disabled.is_none()), move || ui.send(Command::CheckAppUpdate)))
-            .child(when(move || ui.state.with(|state| state.app_update.available.is_some()), move || {
-                view().gap_2()
-                    .child(text(move || ui.state.with(|state| state.app_update.available.as_ref().and_then(|update| update.notes.clone()).unwrap_or_default())).text_size(px(14.0)).text_color(muted))
-                    .child(action_enabled(ui, "install-app-update", "Update & restart", "更新并重启", ButtonStyle::Primary,
-                        move || !ui.locked() && !ui.dirty.get(), move || ui.request(Pending::AppUpdate)))
-            })))
-        .child(section(ui, "General", "常规").min_w(px(300.0)).flex_1()
-            .child(config_picker(ui, "language", "Language", "语言", &[("zh", "简体中文"), ("en", "English")], |config| config.language.clone(), |config, value| config.language = value))
-            .child(config_picker(ui, "tui-theme", "Terminal appearance", "终端外观", &[("auto", "System / 跟随系统"), ("light", "Light / 亮色"), ("dark", "Dark / 暗色")], |config| config.tui_theme_mode.clone(), |config, value| config.tui_theme_mode = value))
-            .child(caption(ui, "Desktop appearance follows your operating system.", "桌面外观跟随操作系统。"))
-            .child(config_picker(ui, "data-policy", "User data policy", "用户数据策略", &[("prompt", "Ask each time / 每次询问"), ("preserve", "Preserve / 保留"), ("discard", "Discard / 丢弃")], |config| config.user_data_policy.clone(), |config, value| config.user_data_policy = value))
-            .child(config_picker(ui, "rime-auto-setup", "Rime integration", "Rime 集成", &[("ask", "Ask / 询问"), ("on", "Automatic / 自动"), ("off", "Manual / 手动")], |config| match config.rime_auto_setup { None => "ask", Some(true) => "on", Some(false) => "off" }.into(), |config, value| config.rime_auto_setup = match value.as_str() { "on" => Some(true), "off" => Some(false), _ => None }))
-            .child(when(move || ui.state.with(|state| matches!(state.appearance, Some(application::AppearanceTarget::ThemePatch(_)))), move || field(ui, "skin-patch-key", "Default skin patch key", "默认皮肤补丁 key", false, |config| config.skin_patch_key.clone(), |config, value| config.skin_patch_key = value))))
-        .child(section(ui, "Downloads & network", "下载与网络").min_w(px(300.0)).flex_1()
+    let updates = section(ui, "Application updates", "程序更新")
+        .child(text(format!("snout {}", env!("CARGO_PKG_VERSION"))).text_size(px(14.0)))
+        .child(
+            text(move || {
+                ui.state.with(|state| {
+                    if let Some(reason) = &state.app_update.disabled {
+                        reason.clone()
+                    } else if let Some(update) = &state.app_update.available {
+                        format!("{} {}", ui.tr("Available:", "可用版本："), update.version)
+                    } else if state.app_update.checked {
+                        ui.tr("You are up to date.", "当前已是最新版本。").into()
+                    } else {
+                        ui.tr(
+                            "Portable builds check on launch. Installation requires confirmation.",
+                            "便携版启动时检查更新，安装前需要确认。",
+                        )
+                        .into()
+                    }
+                })
+            })
+            .test_id("app-update-status")
+            .text_size(px(14.0))
+            .text_color(muted),
+        )
+        .child(action_enabled(
+            ui,
+            "check-app-update",
+            "Check for app updates",
+            "检查程序更新",
+            ButtonStyle::Secondary,
+            move || {
+                !ui.locked()
+                    && !ui.dirty.get()
+                    && ui.state.with(|state| state.app_update.disabled.is_none())
+            },
+            move || ui.send(Command::CheckAppUpdate),
+        ))
+        .child(when(
+            move || ui.state.with(|state| state.app_update.available.is_some()),
+            move || {
+                view()
+                    .gap_2()
+                    .child(
+                        text(move || {
+                            ui.state.with(|state| {
+                                state
+                                    .app_update
+                                    .available
+                                    .as_ref()
+                                    .and_then(|update| update.notes.clone())
+                                    .unwrap_or_default()
+                            })
+                        })
+                        .text_size(px(14.0))
+                        .text_color(muted),
+                    )
+                    .child(action_enabled(
+                        ui,
+                        "install-app-update",
+                        "Update & restart",
+                        "更新并重启",
+                        ButtonStyle::Primary,
+                        move || !ui.locked() && !ui.dirty.get(),
+                        move || ui.request(Pending::AppUpdate),
+                    ))
+            },
+        ));
+    let column = || view().min_w(px(300.0)).flex_1().gap_4();
+    let general = column()
+        .child(
+            section(ui, "General", "常规")
+                .child(config_picker(
+                    ui,
+                    "language",
+                    "Language",
+                    "语言",
+                    &[("zh", "简体中文"), ("en", "English")],
+                    |config| config.language.clone(),
+                    |config, value| config.language = value,
+                ))
+                .child(config_picker(
+                    ui,
+                    "tui-theme",
+                    "Terminal appearance",
+                    "终端外观",
+                    &[
+                        ("auto", "System / 跟随系统"),
+                        ("light", "Light / 亮色"),
+                        ("dark", "Dark / 暗色"),
+                    ],
+                    |config| config.tui_theme_mode.clone(),
+                    |config, value| config.tui_theme_mode = value,
+                ))
+                .child(caption(
+                    ui,
+                    "Desktop appearance follows your operating system.",
+                    "桌面外观跟随操作系统。",
+                ))
+                .child(config_picker(
+                    ui,
+                    "data-policy",
+                    "User data policy",
+                    "用户数据策略",
+                    &[
+                        ("prompt", "Ask each time / 每次询问"),
+                        ("preserve", "Preserve / 保留"),
+                        ("discard", "Discard / 丢弃"),
+                    ],
+                    |config| config.user_data_policy.clone(),
+                    |config, value| config.user_data_policy = value,
+                ))
+                .child(config_picker(
+                    ui,
+                    "rime-auto-setup",
+                    "Rime integration",
+                    "Rime 集成",
+                    &[
+                        ("ask", "Ask / 询问"),
+                        ("on", "Automatic / 自动"),
+                        ("off", "Manual / 手动"),
+                    ],
+                    |config| {
+                        match config.rime_auto_setup {
+                            None => "ask",
+                            Some(true) => "on",
+                            Some(false) => "off",
+                        }
+                        .into()
+                    },
+                    |config, value| {
+                        config.rime_auto_setup = match value.as_str() {
+                            "on" => Some(true),
+                            "off" => Some(false),
+                            _ => None,
+                        }
+                    },
+                ))
+                .child(when(
+                    move || {
+                        ui.state.with(|state| {
+                            matches!(
+                                state.appearance,
+                                Some(application::AppearanceTarget::ThemePatch(_))
+                            )
+                        })
+                    },
+                    move || {
+                        field(
+                            ui,
+                            "skin-patch-key",
+                            "Default skin patch key",
+                            "默认皮肤补丁 key",
+                            false,
+                            |config| config.skin_patch_key.clone(),
+                            |config, value| config.skin_patch_key = value,
+                        )
+                    },
+                )),
+        )
+        .child(updates)
+        .child(completion_tools(ui));
+    let network = column().child(section(ui, "Downloads & network", "下载与网络")
             .child(toggle(ui, "mirror", "Use CNB mirror", "使用 CNB 镜像", |config| config.use_mirror, |config, value| config.use_mirror = value))
             .child(config_picker(ui, "download-threads", "Download threads", "下载线程数", &[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")], |config| config.download_threads.to_string(), |config, value| { if let Ok(value) = value.parse() { config.download_threads = value; } }))
             .child(toggle(ui, "proxy-enabled", "Use configured proxy", "使用已配置代理", |config| config.proxy_enabled, |config, value| config.proxy_enabled = value))
@@ -2446,7 +2471,7 @@ fn settings(ui: Ui) -> AnyElement {
             .child(text(move || ui.state.with(|state| state.proxy.clone())).text_size(px(12.0)).text_color(muted))
             .child(field(ui, "github-token", "GitHub token (optional)", "GitHub 令牌（可选）", true, |config| config.github_token.clone(), |config, value| config.github_token = value))
             .child(caption(ui, "When blank: GH_TOKEN, GITHUB_TOKEN, then local gh login. Otherwise anonymous access; gh is optional.", "留空时依次使用 GH_TOKEN、GITHUB_TOKEN、本机 gh 登录；均不可用时匿名访问，无需安装 gh。")))
-        .child(section(ui, "Automation", "自动化").min_w(px(300.0)).flex_1()
+        .child(section(ui, "Automation", "自动化")
             .child(toggle(ui, "auto-update", "Update automatically on launch", "启动时自动更新", |config| config.auto_update, |config, value| config.auto_update = value))
             .child(field(ui, "countdown", "Countdown in seconds (1–60)", "倒计时秒数（1–60）", false, |config| config.auto_update_countdown.to_string(), |config, value| config.auto_update_countdown = value.parse().unwrap_or(0)))
             .child(toggle(ui, "engine-sync", "Synchronize installed engines", "同步已安装的输入引擎", |config| config.engine_sync_enabled, |config, value| config.engine_sync_enabled = value))
@@ -2454,8 +2479,14 @@ fn settings(ui: Ui) -> AnyElement {
             .child(field(ui, "pre-hook", "Pre-update hook", "更新前钩子", false, |config| config.pre_update_hook.clone(), |config, value| config.pre_update_hook = value))
             .child(field(ui, "post-hook", "Post-update hook", "更新后钩子", false, |config| config.post_update_hook.clone(), |config, value| config.post_update_hook = value))
             .child(caption(ui, "Hooks run local commands with your permissions. Review them before every update.", "钩子以你的权限执行本地命令。每次更新前请仔细核对。")))
-        .child(view().min_w(px(300.0)).flex_1().child(exclusions(ui)))
-        .child(completion_tools(ui))
+        .child(exclusions(ui));
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_start()
+        .gap_4()
+        .child(general)
+        .child(network)
         .into_element()
 }
 
@@ -2604,40 +2635,58 @@ fn completion_tools(ui: Ui) -> AnyElement {
 
 fn activity(ui: Ui) -> AnyElement {
     view()
-        .gap_6()
+        .gap_4()
         .child(update_experience::operation_timeline(ui))
         .child(
             section(ui, "Activity", "操作记录")
-                .child(action(
-                    ui,
-                    "toggle-operation-log",
-                    "Diagnostic log",
-                    "诊断日志",
-                    ButtonStyle::Quiet,
-                    move || ui.activity_logs_open.update(|open| *open = !*open),
-                ))
                 .child(when(
                     move || ui.state.with(|state| state.activity.is_empty()),
-                    move || caption(ui, "Nothing has run in this session.", "本次会话尚无操作。"),
+                    move || {
+                        caption(
+                            ui,
+                            "Updates and installations will appear here.",
+                            "更新和安装记录会显示在这里。",
+                        )
+                    },
                 ))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(action(
+                            ui,
+                            "toggle-operation-log",
+                            "Diagnostic log",
+                            "诊断日志",
+                            ButtonStyle::Secondary,
+                            move || ui.activity_logs_open.update(|open| *open = !*open),
+                        ))
+                        .child(action(
+                            ui,
+                            "toggle-json",
+                            "JSON report",
+                            "JSON 报告",
+                            ButtonStyle::Secondary,
+                            move || ui.json_open.update(|open| *open = !*open),
+                        )),
+                )
                 .child(when(
                     move || ui.activity_logs_open.get(),
                     move || {
-                        text(move || ui.state.with(|state| state.activity.join("\n")))
-                            .text_size(px(12.0))
-                            .text_color(muted)
+                        text(move || {
+                            ui.state.with(|state| {
+                                if state.activity.is_empty() {
+                                    ui.tr("No diagnostic entries yet.", "暂无诊断日志。")
+                                        .to_owned()
+                                } else {
+                                    state.activity.join("\n")
+                                }
+                            })
+                        })
+                        .text_size(px(12.0))
+                        .text_color(muted)
                     },
-                )),
-        )
-        .child(
-            section(ui, "Result details", "结果详情")
-                .child(action(
-                    ui,
-                    "toggle-json",
-                    "JSON report",
-                    "JSON 报告",
-                    ButtonStyle::Quiet,
-                    move || ui.json_open.update(|open| *open = !*open),
                 ))
                 .child(when(
                     move || ui.json_open.get(),
@@ -3136,7 +3185,7 @@ mod theme_tests {
         platform::gtk4::init().expect("GTK display");
         let directory = tempfile::tempdir().expect("visual sandbox");
         let path = directory.path().to_owned();
-        let root = platform::Root::new::<ThemeFixture>(move || fixture_props(&path));
+        let root = nsh_testing::windowed_root_with::<ThemeFixture>(move || fixture_props(&path));
         let _ = platform::run_app(
             platform::AppSource::Rust(root),
             platform::AppOptions {

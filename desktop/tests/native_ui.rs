@@ -87,6 +87,18 @@ fn navigate(app: &mut Headless, navigation: &str, heading: &str) {
 }
 
 #[test]
+fn empty_workbench_distinguishes_missing_versions_and_empty_logs() {
+    let (_root, _paths, mut app) = workbench();
+    app.wait_for("Not installed  ·  Latest —").unwrap();
+    navigate(&mut app, "nav-activity", "Activity");
+    app.press("toggle-operation-log").unwrap();
+    app.wait_for("No diagnostic entries yet.").unwrap();
+    app.press("toggle-operation-log").unwrap();
+    app.wait_for_gone("No diagnostic entries yet.", Duration::from_secs(2))
+        .unwrap();
+}
+
+#[test]
 fn actual_root_navigates_all_five_pages_and_lists_every_schema() {
     let (_root, paths, mut app) = workbench();
     assert!(app.shows("Selected scheme"));

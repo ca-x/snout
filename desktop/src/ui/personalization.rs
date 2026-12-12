@@ -288,6 +288,7 @@ fn candidate_controls(ui: Ui) -> AnyElement {
     let options = KeyOptions {
         when: When::NotEditing,
         repeat: false,
+        ..Default::default()
     };
     for number in 0..=9 {
         on_key_with(&format!("alt+{number}"), options, move |_| {

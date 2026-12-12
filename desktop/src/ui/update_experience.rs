@@ -22,10 +22,7 @@ fn status(ui: Ui, index: usize) -> ComponentStatus {
             return ComponentStatus::unsupported();
         }
         ComponentStatus {
-            installed_version: state
-                .versions
-                .get(index)
-                .map(|(_, version)| version.clone()),
+            installed_version: state.versions.get(index).cloned().flatten(),
             ..ComponentStatus::default()
         }
     })
@@ -66,8 +63,8 @@ pub(super) fn all_current(ui: Ui) -> bool {
 }
 
 pub(super) fn component_cards(ui: Ui) -> AnyElement {
-    view()
-        .gap_3()
+    section(ui, "Components", "组件状态")
+        .gap_2()
         .test_id("component-cards")
         .child(
             view()
@@ -132,9 +129,10 @@ pub(super) fn component_cards(ui: Ui) -> AnyElement {
                     .flex_wrap()
                     .items_center()
                     .gap_3()
-                    .p_4()
-                    .rounded(px(8.0))
-                    .bg(surface)
+                    .pt_3()
+                    .pb_1()
+                    .border_t_1()
+                    .border_color(line)
                     .child(
                         view()
                             .flex_1()
@@ -179,14 +177,17 @@ pub(super) fn component_cards(ui: Ui) -> AnyElement {
                                             )
                                             .to_string();
                                     }
+                                    let installed = match status.installed_version.as_deref() {
+                                        None => ui.tr("Not installed", "未安装").to_owned(),
+                                        Some("") => {
+                                            ui.tr("Version unavailable", "无法读取版本").to_owned()
+                                        }
+                                        Some(version) => {
+                                            format!("{} {version}", ui.tr("Installed", "已安装"))
+                                        }
+                                    };
                                     format!(
-                                        "{} {}  ·  {} {}",
-                                        ui.tr("Installed", "已安装"),
-                                        status
-                                            .installed_version
-                                            .as_deref()
-                                            .filter(|version| !version.is_empty())
-                                            .unwrap_or("—"),
+                                        "{installed}  ·  {} {}",
                                         ui.tr("Latest", "最新"),
                                         status
                                             .latest_version
@@ -202,44 +203,27 @@ pub(super) fn component_cards(ui: Ui) -> AnyElement {
                     .child(when(
                         move || status(ui, index).state != ComponentState::Unsupported,
                         move || {
-                            button()
-                                .test_id(&format!("update-{id}"))
-                                .px_3()
-                                .py_2()
-                                .rounded(px(6.0))
-                                .disabled(move || {
-                                    ui.locked()
-                                        || ui.dirty.get()
-                                        || status(ui, index).state == ComponentState::Latest
+                            styled_action(ui, ButtonStyle::Quiet, move || {
+                                !ui.dirty.get() && status(ui, index).state != ComponentState::Latest
+                            })
+                            .test_id(&format!("update-{id}"))
+                            .on_press(move |_: &_| {
+                                if status(ui, index).state == ComponentState::CheckFailed {
+                                    ui.send(Command::CheckUpdates);
+                                } else {
+                                    ui.request(Pending::Update(action));
+                                }
+                            })
+                            .child(
+                                text(move || match status(ui, index).state {
+                                    ComponentState::Latest => ui.tr("Up to date", "已是最新"),
+                                    ComponentState::CheckFailed => ui.tr("Retry check", "重新检查"),
+                                    ComponentState::NotInstalled => ui.tr("Install…", "安装…"),
+                                    _ => ui.tr("Update…", "更新…"),
                                 })
-                                .disabled_style(|style| style.opacity(0.5))
-                                .hover(|style| style.bg(selection))
-                                .active(|style| style.opacity(0.8))
-                                .focus(|style| {
-                                    style
-                                        .outline(px(2.0))
-                                        .outline_color(accent)
-                                        .outline_offset(px(2.0))
-                                })
-                                .on_press(move || {
-                                    if status(ui, index).state == ComponentState::CheckFailed {
-                                        ui.send(Command::CheckUpdates);
-                                    } else {
-                                        ui.request(Pending::Update(action));
-                                    }
-                                })
-                                .child(
-                                    text(move || match status(ui, index).state {
-                                        ComponentState::Latest => ui.tr("Up to date", "已是最新"),
-                                        ComponentState::CheckFailed => {
-                                            ui.tr("Retry check", "重新检查")
-                                        }
-                                        ComponentState::NotInstalled => ui.tr("Install…", "安装…"),
-                                        _ => ui.tr("Update…", "更新…"),
-                                    })
-                                    .text_size(px(14.0))
-                                    .text_color(accent),
-                                )
+                                .text_size(px(14.0))
+                                .text_color(accent),
+                            )
                         },
                     ))
                     .into_element()
@@ -433,7 +417,7 @@ mod tests {
         platform::gtk4::init().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().to_owned();
-        let root = platform::Root::new::<ExperienceFixture>(move || props(&path));
+        let root = nsh_testing::windowed_root_with::<ExperienceFixture>(move || props(&path));
         let _ = platform::run_app(
             platform::AppSource::Rust(root),
             platform::AppOptions {
