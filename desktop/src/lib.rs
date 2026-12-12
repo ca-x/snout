@@ -2,6 +2,7 @@
 
 pub mod app_update;
 pub mod controller;
+mod i18n;
 mod theme;
 mod ui;
 

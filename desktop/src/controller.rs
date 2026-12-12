@@ -1,3 +1,4 @@
+use crate::i18n::message;
 use anyhow::{bail, Context, Result};
 use snout::application::progress::{component_from_id, OperationProgress};
 use snout::application::{self, AppearanceTarget, UpdateAction};
@@ -53,6 +54,30 @@ pub struct ThemeDownload {
     pub keys: Vec<String>,
 }
 
+#[derive(Clone, Default)]
+pub enum ProxyStatus {
+    #[default]
+    Direct,
+    Invalid,
+    Active(snout::api::ProxySource, String),
+}
+
+impl ProxyStatus {
+    pub fn label(&self, translate: impl Fn(&str) -> String) -> String {
+        match self {
+            Self::Direct => translate("proxy.direct"),
+            Self::Invalid => translate("proxy.invalid"),
+            Self::Active(source, endpoint) => {
+                let key = match source {
+                    snout::api::ProxySource::Config => "proxy.config",
+                    snout::api::ProxySource::Environment => "proxy.env",
+                };
+                format!("{} · {endpoint}", translate(key))
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     pub operation: OperationProgress,
@@ -66,7 +91,7 @@ pub struct Snapshot {
     pub engines: Vec<String>,
     pub versions: Vec<Option<String>>,
     pub diagnosis: String,
-    pub proxy: String,
+    pub proxy: ProxyStatus,
     pub candidate_size: Result<Option<u8>, String>,
     pub skins: HashSet<String>,
     pub default_skin: Option<String>,
@@ -93,6 +118,14 @@ pub struct Snapshot {
     pub auto_update_due: bool,
 }
 
+impl Snapshot {
+    fn lang(&self) -> Lang {
+        self.config
+            .as_ref()
+            .map_or(Lang::En, |config| Lang::from_str(&config.language))
+    }
+}
+
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
@@ -107,7 +140,7 @@ impl Default for Snapshot {
             engines: Vec::new(),
             versions: Vec::new(),
             diagnosis: String::new(),
-            proxy: String::new(),
+            proxy: ProxyStatus::Direct,
             candidate_size: Ok(None),
             skins: HashSet::new(),
             default_skin: None,
@@ -229,7 +262,7 @@ impl Worker {
     fn submit(&self, command: Command) -> Result<()> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.closed {
-            bail!("The workbench is closing / 工作台正在关闭");
+            bail!("The workbench is closing");
         }
         state.cancel = CancelSignal::new();
         self.sender.send(Request {
@@ -341,7 +374,7 @@ impl Controller {
             .get()
             .map(|registry| registry.lock().unwrap_or_else(|error| error.into_inner()));
         if registry.as_ref().is_some_and(|registry| registry.closing) {
-            bail!("The workbench is closing / 工作台正在关闭");
+            bail!("The workbench is closing");
         }
         let (sender, requests) = mpsc::channel();
         let (events, receiver) = mpsc::channel();
@@ -376,10 +409,10 @@ impl Controller {
 
     pub fn submit(&mut self, command: Command) -> Result<()> {
         if self.closed || self.snapshot.app_update.installed {
-            bail!("The workbench is closing / 工作台正在关闭");
+            bail!(message(self.snapshot.lang(), "work.closing"));
         }
         if self.snapshot.busy {
-            bail!("Wait for the current operation / 请等待当前操作完成");
+            bail!(message(self.snapshot.lang(), "work.busy"));
         }
         self.stop_countdown();
         let reporting = command.report_command().is_some();
@@ -468,10 +501,23 @@ impl Controller {
                     self.snapshot.operation.observe(&event);
                     self.snapshot.progress = event.progress.clamp(0.0, 1.0);
                     self.snapshot.detail = event.detail;
-                    self.snapshot.activity.push(format!(
-                        "{:?} · {:?} · {}",
-                        event.component, event.phase, self.snapshot.detail
-                    ));
+                    let lang = self.snapshot.lang();
+                    let component = application::progress::component_label(event.component, lang);
+                    let stage = self
+                        .snapshot
+                        .operation
+                        .components
+                        .iter()
+                        .find(|entry| entry.component == event.component)
+                        .map(|entry| entry.label(lang))
+                        .unwrap_or_default();
+                    self.snapshot.activity.push(
+                        [component, &stage, &self.snapshot.detail]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    );
                     changed = true;
                 }
                 Ok(Event::Finished {
@@ -519,24 +565,34 @@ impl Controller {
                     self.snapshot.progress = if status == Status::Success { 1.0 } else { 0.0 };
                     self.snapshot.activity = activity;
                     self.snapshot.report = report.or(previous_report);
+                    let lang = self.snapshot.lang();
                     if let Some(saved) = self.snapshot.settings_saved {
-                        self.snapshot.activity.push(settings_result(saved).message);
-                        self.snapshot.activity.push(
+                        self.snapshot
+                            .activity
+                            .push(settings_result(saved, lang).message);
+                        self.snapshot.activity.push(message(
+                            lang,
                             match status {
-                                Status::Success => "Installation completed / 安装完成",
-                                Status::PartialFailure => {
-                                    "Installation partially failed / 安装部分失败"
-                                }
-                                Status::Cancelled => "Installation cancelled / 安装已取消",
-                                _ => "Installation not completed / 安装未完成",
-                            }
-                            .into(),
-                        );
+                                Status::Success => "install.complete",
+                                Status::PartialFailure => "install.partial",
+                                Status::Cancelled => "install.cancelled",
+                                _ => "install.failed",
+                            },
+                        ));
                     }
-                    self.snapshot.activity.push(match &self.snapshot.error {
-                        Some(error) => error.clone(),
-                        None => format!("{status:?}"),
-                    });
+                    if let Some(error) = &self.snapshot.error {
+                        self.snapshot.activity.push(error.clone());
+                    } else if self.snapshot.settings_saved.is_none() {
+                        self.snapshot.activity.push(message(
+                            lang,
+                            match status {
+                                Status::Success => "work.complete",
+                                Status::PartialFailure => "work.partial",
+                                Status::Cancelled => "work.cancelled",
+                                _ => "work.failed",
+                            },
+                        ));
+                    }
                     changed = true;
                 }
                 Ok(Event::Failed(error)) => {
@@ -552,7 +608,8 @@ impl Controller {
                     if self.snapshot.busy && !self.closed {
                         self.snapshot.busy = false;
                         self.snapshot.status = Status::Error;
-                        self.snapshot.error = Some("Worker disconnected / 后台任务已断开".into());
+                        self.snapshot.error =
+                            Some(message(self.snapshot.lang(), "work.disconnected"));
                         changed = true;
                     }
                     break;
@@ -722,31 +779,44 @@ fn snapshot(manager: &Manager, environment: &WorkerEnvironment, revision: u64) -
     let proxy = match snout::api::effective_proxy(config) {
         Ok(Some(proxy)) => {
             let endpoint = proxy.url.rsplit('@').next().unwrap_or(&proxy.url);
-            format!("{:?} · {endpoint}", proxy.source)
+            ProxyStatus::Active(proxy.source, endpoint.to_owned())
         }
-        Ok(None) => "Direct / 直连".into(),
+        Ok(None) => ProxyStatus::Direct,
         Err(error) => {
             warnings.push(format!(
-                "Proxy / 代理: {}",
+                "{}: {}",
+                if lang == Lang::Zh { "代理" } else { "Proxy" },
                 redact(&error.to_string(), config)
             ));
-            "Invalid proxy settings / 无效代理配置".into()
+            ProxyStatus::Invalid
         }
     };
     let diagnosis = format!(
-        "Detected / 检测: {}\nRecord / 记录: {}\nPatch / 补丁: {}\nConfigured / 配置: {}\n{}",
+        "{}: {}\n{}: {}\n{}: {}\n{}: {}\n{}",
+        if lang == Lang::Zh {
+            "检测结果"
+        } else {
+            "Detected"
+        },
         diagnosis
             .detected_schema
             .map(|schema| schema.display_name_lang(lang))
             .unwrap_or_else(|| "—".into()),
+        if lang == Lang::Zh { "记录" } else { "Record" },
         diagnosis
             .record_schema
             .map(|schema| schema.display_name_lang(lang))
             .unwrap_or_else(|| "—".into()),
+        if lang == Lang::Zh { "补丁" } else { "Patch" },
         diagnosis
             .custom_patch_schema
             .map(|schema| schema.display_name_lang(lang))
             .unwrap_or_else(|| "—".into()),
+        if lang == Lang::Zh {
+            "配置"
+        } else {
+            "Configured"
+        },
         config.schema.display_name_lang(lang),
         diagnosis
             .marker_files
@@ -760,11 +830,11 @@ fn snapshot(manager: &Manager, environment: &WorkerEnvironment, revision: u64) -
     let (skins, default_skin) = match &environment.appearance {
         Some(AppearanceTarget::ThemePatch(path)) => (
             patch::read_skin_preset_selections(path).unwrap_or_else(|error| {
-                warnings.push(format!("Skin presets / 皮肤预设: {error}"));
+                warnings.push(format!("{}: {error}", message(lang, "theme.presets")));
                 HashSet::new()
             }),
             patch::read_default_skin(path).unwrap_or_else(|error| {
-                warnings.push(format!("Default skin / 默认皮肤: {error}"));
+                warnings.push(format!("{}: {error}", message(lang, "theme.default")));
                 None
             }),
         ),
@@ -797,7 +867,7 @@ fn snapshot(manager: &Manager, environment: &WorkerEnvironment, revision: u64) -
         theme_download: environment.theme_download.clone(),
         fcitx_choices: if fcitx_supported {
             fcitx5::available_theme_choices().unwrap_or_else(|error| {
-                warnings.push(format!("Fcitx5 themes / 主题: {error}"));
+                warnings.push(format!("{}: {error}", message(lang, "theme.fcitx")));
                 fcitx5::builtin_theme_choices()
             })
         } else {
@@ -884,9 +954,13 @@ fn command_outcome(
                     report.ok = false;
                     report.error = Some(error.clone());
                     if command == "install" {
-                        report
-                            .results
-                            .insert(0, settings_result(environment.settings_saved == Some(true)));
+                        report.results.insert(
+                            0,
+                            settings_result(
+                                environment.settings_saved == Some(true),
+                                Lang::from_str(&manager.config.language),
+                            ),
+                        );
                     }
                     report_json(report, &manager.config)
                 })
@@ -905,6 +979,7 @@ async fn execute(
     environment.settings_saved =
         matches!(request.command, Command::InstallScheme { .. }).then_some(false);
     request.cancel.checkpoint()?;
+    let lang = Lang::from_str(&manager.config.language);
     match request.command {
         Command::CheckAppUpdate => {
             environment
@@ -984,7 +1059,7 @@ async fn execute(
         }
         Command::ApplySkins { keys, default } => {
             let Some(AppearanceTarget::ThemePatch(path)) = &environment.appearance else {
-                bail!("No Squirrel / Weasel theme target is available / 没有可用的鼠须管或小狼毫主题目标");
+                bail!(message(lang, "theme.unavailable"));
             };
             patch::apply_skin_presets(
                 path,
@@ -999,7 +1074,7 @@ async fn execute(
             if !environment.live
                 || !matches!(environment.appearance, Some(AppearanceTarget::Fcitx5Theme))
             {
-                bail!("Fcitx5 requires a live Linux session / Fcitx5 需要 Linux 会话");
+                bail!(message(lang, "theme.session"));
             }
             let client = snout::api::Client::new(&manager.config)?;
             environment.fcitx_repositories =
@@ -1010,7 +1085,7 @@ async fn execute(
             if !environment.live
                 || !matches!(environment.appearance, Some(AppearanceTarget::Fcitx5Theme))
             {
-                bail!("Fcitx5 requires a live Linux session / Fcitx5 需要 Linux 会话");
+                bail!(message(lang, "theme.session"));
             }
             let client = snout::api::Client::new(&manager.config)?;
             let archive = client
@@ -1036,7 +1111,7 @@ async fn execute(
             if !environment.live
                 || !matches!(environment.appearance, Some(AppearanceTarget::Fcitx5Theme))
             {
-                bail!("Fcitx5 requires a live Linux session / Fcitx5 需要 Linux 会话");
+                bail!(message(lang, "theme.session"));
             }
             request.cancel.checkpoint()?;
             let result = application::apply_fcitx5_themes(
@@ -1054,13 +1129,13 @@ async fn execute(
         }
         Command::Export { path, content } => {
             snout::fileutil::atomic_write(&path, content.as_bytes())
-                .context("export file / 导出文件")?;
+                .with_context(|| message(lang, "file.export"))?;
         }
         Command::Update { action, preserve } => {
             if !environment.live
                 && !(action == UpdateAction::Dict && manager.config.schema.dict_zip().is_none())
             {
-                bail!("Updates are disabled in isolated preview / 隔离预览中已禁用更新");
+                bail!(message(lang, "update.isolated"));
             }
             let mut operation = Manager {
                 config: manager.config.clone(),
@@ -1089,19 +1164,21 @@ async fn execute(
     Ok((None, Status::Success))
 }
 
-fn settings_result(saved: bool) -> snout::report::ComponentResult {
+fn settings_result(saved: bool, lang: Lang) -> snout::report::ComponentResult {
     snout::report::ComponentResult {
         component: "settings",
-        display_name: "Settings / 设置".into(),
+        display_name: message(lang, "settings.title"),
         old_version: "-".into(),
         new_version: "-".into(),
         success: saved,
-        message: if saved {
-            "Settings saved / 设置已保存"
-        } else {
-            "Settings not saved / 设置未保存"
-        }
-        .into(),
+        message: message(
+            lang,
+            if saved {
+                "settings.saved"
+            } else {
+                "settings.unsaved"
+            },
+        ),
     }
 }
 
@@ -1118,7 +1195,10 @@ where
     Fut: std::future::Future<Output = Result<Vec<snout::updater::UpdateResult>>>,
 {
     if !environment.live {
-        bail!("Updates are disabled in isolated preview / 隔离预览中已禁用更新");
+        bail!(message(
+            Lang::from_str(&manager.config.language),
+            "update.isolated"
+        ));
     }
     let mut saved = false;
     let results = save_then_install(manager, config, preserve, cancel, &mut saved, install).await;
@@ -1126,7 +1206,10 @@ where
     let mut report = Report::from_results("install", manager.config.schema, results?);
     // Saving preferences must not count as a successful installation component.
     let status = report_status(&report);
-    report.results.insert(0, settings_result(saved));
+    report.results.insert(
+        0,
+        settings_result(saved, Lang::from_str(&manager.config.language)),
+    );
     Ok((Some(report_json(report, &manager.config)?), status))
 }
 
@@ -1225,7 +1308,7 @@ mod tests {
                 .error
                 .as_deref()
                 .unwrap()
-                .contains("preview"));
+                .contains("预览模式"));
             assert!(!controller.snapshot.app_update.installed);
             assert!(controller.snapshot.app_update.available.is_none());
         }
@@ -1523,14 +1606,14 @@ mod tests {
                 .snapshot
                 .activity
                 .iter()
-                .any(|line| line == "Settings not saved / 设置未保存"));
+                .any(|line| line == "设置未保存"));
             if !pre_cancelled {
                 assert!(controller
                     .snapshot
                     .error
                     .as_deref()
                     .unwrap()
-                    .contains("isolated preview"));
+                    .contains("隔离预览"));
             }
         }
         run(&mut controller, Command::Refresh);
@@ -1540,32 +1623,16 @@ mod tests {
     #[test]
     fn poll_activity_explains_saved_stage_and_installation_outcome_without_json() {
         for (saved, status, outcome) in [
-            (true, Status::Success, "Installation completed / 安装完成"),
+            (true, Status::Success, "Installation completed"),
             (
                 true,
                 Status::PartialFailure,
-                "Installation partially failed / 安装部分失败",
+                "Installation partially failed",
             ),
-            (
-                true,
-                Status::Error,
-                "Installation not completed / 安装未完成",
-            ),
-            (
-                true,
-                Status::Cancelled,
-                "Installation cancelled / 安装已取消",
-            ),
-            (
-                false,
-                Status::Error,
-                "Installation not completed / 安装未完成",
-            ),
-            (
-                false,
-                Status::Cancelled,
-                "Installation cancelled / 安装已取消",
-            ),
+            (true, Status::Error, "Installation not completed"),
+            (true, Status::Cancelled, "Installation cancelled"),
+            (false, Status::Error, "Installation not completed"),
+            (false, Status::Cancelled, "Installation cancelled"),
         ] {
             let (events, receiver) = mpsc::channel();
             let (sender, _requests) = mpsc::channel();
@@ -1602,7 +1669,7 @@ mod tests {
             assert_eq!(controller.snapshot.activity[0], "Earlier operation");
             assert_eq!(
                 controller.snapshot.activity[1],
-                settings_result(saved).message
+                settings_result(saved, Lang::En).message
             );
             assert_eq!(controller.snapshot.activity[2], outcome);
             assert_eq!(controller.snapshot.status, status);
@@ -1957,7 +2024,7 @@ mod tests {
                 .error
                 .as_deref()
                 .expect("visible error")
-                .contains("disabled in isolated preview"));
+                .contains("隔离预览中已禁用更新"));
             let report: serde_json::Value = serde_json::from_str(
                 controller
                     .snapshot
@@ -2012,7 +2079,7 @@ mod tests {
         assert!(report["error"]
             .as_str()
             .expect("visible unavailable error")
-            .contains("live Linux session"));
+            .contains("Linux 桌面会话"));
         let previous_error = report["error"].clone();
         let cancel = CancelSignal::new();
         cancel.cancel();

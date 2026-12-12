@@ -8,6 +8,8 @@ use nsh_platform_macos as platform;
 use nsh_platform_windows as platform;
 
 fn main() -> anyhow::Result<impl std::process::Termination> {
+    #[cfg(windows)]
+    snout::feedback::enable_desktop_mode();
     let executable = std::env::current_exe()?;
     #[cfg(target_os = "linux")]
     {

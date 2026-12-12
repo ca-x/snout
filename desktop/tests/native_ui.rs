@@ -65,11 +65,46 @@ fn persisted(paths: &Paths) -> Config {
 #[test]
 fn preview_shows_app_update_policy_and_disables_checks() {
     let (_root, _paths, mut app) = workbench();
-    navigate(&mut app, "nav-settings", "Application updates");
-    app.wait_for("Self-update disabled in preview / 预览模式禁用程序自更新")
+    navigate(&mut app, "nav-settings", "General");
+    app.press("settings-updates").unwrap();
+    app.wait_for("Self-update disabled in preview")
         .expect("preview policy is visible");
     assert!(!app.screen().enabled("check-app-update").unwrap());
     assert!(!app.screen().shows("Update & restart"));
+}
+
+fn settings_panel(app: &mut Headless, tab: &str, control: &str) {
+    navigate(app, "nav-settings", "General");
+    app.press(tab).unwrap();
+    app.wait_for(control).unwrap();
+}
+
+#[test]
+fn language_changes_translate_settings_and_revert_across_tabs() {
+    let (_root, paths, mut app) =
+        workbench_with(|config| config.user_data_policy = "preserve".into());
+    navigate(&mut app, "nav-settings", "Language");
+    app.wait_for("System").unwrap();
+    app.press("language-trigger").unwrap();
+    app.wait_for("role:option[简体中文]").unwrap();
+    app.press("role:option[简体中文]").unwrap();
+    for label in ["常规", "跟随系统", "保留", "询问", "文件与工具"] {
+        app.wait_for(label).unwrap();
+    }
+    app.press("tui-theme-trigger").unwrap();
+    app.wait_for("role:option[暗色]").unwrap();
+    app.press("role:option[暗色]").unwrap();
+    app.wait_for("暗色").unwrap();
+    app.press("settings-network").unwrap();
+    app.wait_for("使用 CNB 镜像").unwrap();
+    app.press("settings-updates").unwrap();
+    app.wait_for("预览模式下无法更新程序。").unwrap();
+    app.press("settings-general").unwrap();
+    app.wait_for("暗色").unwrap();
+    app.press("discard-draft").unwrap();
+    app.wait_for("System").unwrap();
+    app.wait_for("Preserve").unwrap();
+    assert_eq!(persisted(&paths).language, "en");
 }
 
 fn wait_for_navigation(app: &mut Headless, navigation: &str, heading: &str) {
@@ -277,7 +312,7 @@ fn actual_root_confirms_updates_and_cancel_does_not_run_anything() {
 #[test]
 fn actual_root_edits_settings_then_saves_without_redundant_confirmation() {
     let (_root, paths, mut app) = workbench();
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-network", "mirror");
     app.press("mirror").expect("change mirror preference");
     assert!(
         !persisted(&paths).use_mirror,
@@ -297,7 +332,7 @@ fn actual_root_edits_settings_then_saves_without_redundant_confirmation() {
 #[test]
 fn actual_root_exclusion_crud_and_errors_use_temporary_configuration() {
     let (_root, paths, mut app) = workbench();
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-files", "exclusion-input");
     app.type_text("exclusion-input", "personal.txt")
         .expect("type exclusion");
     app.press("save-exclusion").expect("add rule");
@@ -337,7 +372,7 @@ fn actual_root_exports_real_completion_through_native_save_dialog() {
     let target = root.path().join("snout.fish");
     app.on_pick_save_path(Some(target.clone()))
         .expect("native save dialog response");
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-files", "export-fish");
     app.press("export-fish").expect("export completion");
     app.wait_for("Completed").expect("export worker completed");
     assert_eq!(
@@ -349,7 +384,7 @@ fn actual_root_exports_real_completion_through_native_save_dialog() {
 #[test]
 fn invalid_exclusion_remains_editable_after_worker_rejects_it() {
     let (_root, paths, mut app) = workbench();
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-files", "exclusion-input");
     let original = persisted(&paths).exclude_files;
     app.type_text("exclusion-input", "[")
         .expect("invalid regex");
@@ -379,7 +414,7 @@ fn invalid_exclusion_remains_editable_after_worker_rejects_it() {
 #[test]
 fn invalid_settings_keep_draft_and_do_not_open_save_confirmation() {
     let (_root, paths, mut app) = workbench();
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-automation", "countdown");
     app.clear("countdown").expect("clear countdown");
     app.type_text("countdown", "99").expect("invalid countdown");
     app.press("save-draft").expect("request save");
@@ -457,7 +492,7 @@ fn candidate_shortcuts_respect_the_current_page_and_explicit_apply() {
     assert!(app.screen().selected("candidate-count-7").unwrap());
     assert!(!paths.rime.exists());
 
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-network", "mirror");
     app.press("mirror").unwrap();
     app.press_key("alt+2").unwrap();
     app.press_key("alt+enter").unwrap();
@@ -592,6 +627,8 @@ fn navigation_waits_for_a_queued_engine_event_before_querying_page_controls() {
         .send(())
         .expect("release the engine without a sleep or retry press");
     wait_for_navigation(&mut app, "nav-settings", "General");
+    app.press("settings-automation").unwrap();
+    app.wait_for("countdown").unwrap();
     app.clear("countdown")
         .expect("settings input is now mounted");
     app.type_text("countdown", "99")
@@ -631,7 +668,7 @@ fn maintenance_actions_are_scoped_and_configuration_has_one_commit_area() {
         assert!(!app.screen().matches("save-settings").unwrap());
         assert!(!app.screen().matches("save-scheme").unwrap());
     }
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-network", "mirror");
     app.press("mirror").unwrap();
     app.wait_for("save-draft").unwrap();
     app.press("mirror").unwrap();
@@ -645,7 +682,7 @@ fn unapplied_candidate_survives_save_and_global_draft_blocks_apply() {
     navigate(&mut app, "nav-appearance", "Candidate window");
     assert!(!app.screen().enabled("apply-candidate").unwrap());
     app.press("candidate-count-7").unwrap();
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-network", "mirror");
     app.press("mirror").unwrap();
     app.wait_for("save-draft").unwrap();
     navigate(&mut app, "nav-appearance", "Candidate window");
@@ -667,7 +704,7 @@ fn unapplied_candidate_survives_save_and_global_draft_blocks_apply() {
 #[test]
 fn combined_install_has_one_confirmation_and_preview_keeps_unsaved_draft() {
     let (_root, paths, mut app) = workbench();
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-network", "mirror");
     app.press("mirror").unwrap();
     app.wait_for("save-draft").unwrap();
     navigate(&mut app, "nav-schemes", "Choose a scheme");
@@ -701,7 +738,7 @@ fn keyboard_revert_restores_focus_before_the_commit_area_disappears() {
         env.os = nsh_core::platform::Os::MacOs
     })
     .unwrap();
-    navigate(&mut app, "nav-settings", "General");
+    settings_panel(&mut app, "settings-network", "mirror");
     app.press("mirror").unwrap();
     app.wait_for("save-draft").unwrap();
     // Start from the end: operation status, Save, then Revert.

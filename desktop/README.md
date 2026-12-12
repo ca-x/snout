@@ -6,7 +6,7 @@
 
 A native Rust input-method workbench built with NSH 0.9.0 and
 [NSH Longbridge](https://longbridge.github.io/nsh-longbridge/). No webview, JavaScript
-runtime, browser assets, or native dependencies are added to the root CLI package.
+runtime, browser assets, or NSH dependencies are added to the root CLI package.
 This directory is a separate Cargo workspace; it consumes `snout` through a path
 dependency.
 
@@ -99,8 +99,12 @@ it; fixed-rounding themes do not pretend to offer a toggle.
 
 ## Architecture And Safety
 
-- `src/ui.rs` is the actual reactive NSH root. It keeps unsaved drafts, bilingual
-  labels, visible focus feedback, busy/error states, and explicit confirmations.
+- `src/ui.rs` owns the reactive NSH root and a shared settings draft across the
+  General, Network, Automation, Files & tools and Updates tabs. Switching language
+  previews the draft immediately. Cargo embeds `locales/app.json` for NSH controls
+  and worker messages. The worker uses the saved language.
+- Windows reads Weasel settings via the registry API. Desktop helper commands use
+  `CREATE_NO_WINDOW`; command-line runs keep their normal console behavior.
 - `src/controller.rs` owns a dedicated worker thread, Tokio runtime, request/event
   channels, cancellation, cached appearance capabilities, and configuration
   snapshots. Network access, hooks, file operations, and deployment stay off the

@@ -419,42 +419,15 @@ fn macos_fcitx5_curl() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_registry_query(key: &str, value: &str) -> Option<String> {
-    let output = std::process::Command::new("reg")
-        .args(["query", key, "/v", value])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8(output.stdout).ok()?;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with(value) {
-            continue;
-        }
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let data = parts[2..].join(" ");
-        if !data.is_empty() {
-            return Some(data);
-        }
-    }
-    None
-}
+use crate::config::windows_registry_query;
 
 #[cfg(target_os = "windows")]
 fn windows_rime_user_dir() -> Option<PathBuf> {
-    windows_registry_query(r"HKCU\Software\Rime\Weasel", "RimeUserDir")
-        .or_else(|| windows_registry_query(r"HKLM\SOFTWARE\WOW6432Node\Rime\Weasel", "RimeUserDir"))
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("APPDATA")
-                .ok()
-                .map(|v| PathBuf::from(v).join("Rime"))
-        })
+    crate::config::windows_rime_user_dir().or_else(|| {
+        std::env::var("APPDATA")
+            .ok()
+            .map(|v| PathBuf::from(v).join("Rime"))
+    })
 }
 
 #[cfg(target_os = "windows")]

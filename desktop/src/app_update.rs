@@ -1,7 +1,9 @@
 //! Verified application updates for portable desktop distributions, never system packages.
 
+use crate::i18n::message;
 use anyhow::{bail, ensure, Context, Result};
 use nsh_updater::{install::Installation, Available, Download};
+use snout::i18n::Lang;
 use snout::types::{CancelSignal, Config};
 use snout::updater::{UpdateComponent, UpdateEvent, UpdatePhase};
 use std::future::Future;
@@ -17,11 +19,38 @@ const MAX_MANIFEST: u64 = 1024 * 1024;
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 static RESTART: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateBlock {
+    Preview,
+    Managed,
+    PortableRequired,
+    ReadOnly,
+}
+
+impl UpdateBlock {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Preview => "update.preview",
+            Self::Managed => "update.managed",
+            Self::PortableRequired => "update.portable",
+            Self::ReadOnly => "update.readonly",
+        }
+    }
+}
+
+impl std::fmt::Display for UpdateBlock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.key())
+    }
+}
+
+impl std::error::Error for UpdateBlock {}
+
 /// Observable update state, separate from input-method data updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     /// Why checks and installation are disabled for this distribution.
-    pub disabled: Option<String>,
+    pub disabled: Option<UpdateBlock>,
     /// Whether a check completed successfully.
     pub checked: bool,
     /// A newer release offered by the official manifest.
@@ -72,10 +101,7 @@ fn protected_path(path: &Path) -> bool {
 }
 
 fn portable_root(executable: &Path) -> Result<PathBuf> {
-    ensure!(
-        !protected_path(executable),
-        "Managed installation: update with your package manager / 包管理器安装，请使用包管理器更新"
-    );
+    ensure!(!protected_path(executable), UpdateBlock::Managed);
     let parent = executable.parent().context("executable has no parent")?;
     let root = if cfg!(target_os = "macos") {
         parent
@@ -89,25 +115,21 @@ fn portable_root(executable: &Path) -> Result<PathBuf> {
     };
     ensure!(
         !root.join(MANAGED).exists() && !parent.join(MANAGED).exists(),
-        "Package-managed installation / 包管理器安装，请使用包管理器更新"
+        UpdateBlock::Managed
     );
     ensure!(
         !root.join("share/snout-desktop").join(MANAGED).exists(),
-        "Package-managed installation / 包管理器安装，请使用包管理器更新"
+        UpdateBlock::Managed
     );
     let resources = if cfg!(target_os = "macos") {
         root.join("Contents/Resources/nsh")
     } else {
         root.join("nsh")
     };
-    ensure!(
-        !resources.join(MANAGED).exists(),
-        "Package-managed installation / 包管理器安装，请使用包管理器更新"
-    );
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(resources.join("app.json")).context(
-            "Self-update requires an official portable package / 自更新仅适用于官方便携包",
-        )?)?;
+    ensure!(!resources.join(MANAGED).exists(), UpdateBlock::Managed);
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(resources.join("app.json")).context(UpdateBlock::PortableRequired)?,
+    )?;
     ensure!(metadata["id"] == APP_ID, "Not a snout portable package");
     let expected = if cfg!(target_os = "macos") {
         "Contents/MacOS/snout-desktop"
@@ -127,10 +149,7 @@ fn installation(executable: &Path) -> Result<Installation> {
     let root = portable_root(executable)?;
     let installation =
         Installation::directory(&root, executable).context("invalid installation")?;
-    ensure!(
-        installation.can_install(),
-        "Installation is not writable / 安装目录不可写，请使用包管理器更新"
-    );
+    ensure!(installation.can_install(), UpdateBlock::ReadOnly);
     Ok(installation)
 }
 
@@ -143,31 +162,34 @@ impl Updater {
                 .context("Cannot locate running executable")
                 .and_then(installation)
         } else {
-            Err(anyhow::anyhow!(
-                "Self-update disabled in preview / 预览模式禁用程序自更新"
-            ))
+            Err(UpdateBlock::Preview.into())
         };
         if let Ok(installation) = &result {
             installation.remove_leftovers();
         }
         Self {
             state: State {
-                disabled: result.err().map(|error| error.to_string()),
+                disabled: result.err().map(|error| {
+                    error
+                        .downcast_ref::<UpdateBlock>()
+                        .copied()
+                        .unwrap_or(UpdateBlock::PortableRequired)
+                }),
                 ..State::default()
             },
             executable,
         }
     }
 
-    fn allowed(&self) -> Result<Installation> {
+    fn allowed(&self, lang: Lang) -> Result<Installation> {
         if let Some(reason) = &self.state.disabled {
-            bail!("{reason}");
+            bail!(message(lang, reason.key()));
         }
         installation(self.executable.as_deref().context("missing executable")?)
     }
 
     pub async fn check(&mut self, settings: &Config, cancel: &CancelSignal) -> Result<()> {
-        self.allowed()?;
+        self.allowed(Lang::from_str(&settings.language))?;
         let config = update_config();
         let client = http_client(settings)?;
         let bytes = fetch(&client, &config.manifest_url(), MAX_MANIFEST, cancel).await?;
@@ -182,7 +204,8 @@ impl Updater {
         cancel: &CancelSignal,
         progress: impl Fn(UpdateEvent),
     ) -> Result<()> {
-        self.allowed()?;
+        let lang = Lang::from_str(&settings.language);
+        self.allowed(lang)?;
         let emit = |phase, progress_value, detail: String| {
             progress(UpdateEvent {
                 component: UpdateComponent::Update,
@@ -191,17 +214,13 @@ impl Updater {
                 detail,
             })
         };
-        emit(
-            UpdatePhase::Checking,
-            0.0,
-            "Checking release / 检查新版".into(),
-        );
+        emit(UpdatePhase::Checking, 0.0, message(lang, "update.checking"));
         self.check(settings, cancel).await?;
         let update = self
             .state
             .available
             .as_ref()
-            .context("No newer desktop release / 没有可用的新版本")?;
+            .with_context(|| message(lang, "update.current"))?;
         let digest = update.sha256.as_deref().context("Release has no SHA-256")?;
         let size = update.size.context("Release has no download size")?;
         ensure!(size > 0 && size <= MAX_ARCHIVE, "Invalid archive size");
@@ -234,22 +253,18 @@ impl Updater {
                 format!("{received} / {size}"),
             );
         }
-        emit(
-            UpdatePhase::Verifying,
-            0.9,
-            "Verifying SHA-256 / 校验 SHA-256".into(),
-        );
+        emit(UpdatePhase::Verifying, 0.9, message(lang, "update.verify"));
         download.finish()?;
         archive.flush()?;
         cancel.checkpoint()?;
-        emit(
-            UpdatePhase::Applying,
-            0.95,
-            "Installing program / 安装程序".into(),
-        );
-        self.allowed()?.install(archive.path())?;
+        emit(UpdatePhase::Applying, 0.95, message(lang, "update.install"));
+        self.allowed(lang)?.install(archive.path())?;
         self.state.installed = true;
-        emit(UpdatePhase::Finished, 1.0, "Installed / 已安装".into());
+        emit(
+            UpdatePhase::Finished,
+            1.0,
+            message(lang, "update.installed"),
+        );
         RESTART.store(true, Ordering::Release);
         Ok(())
     }
@@ -344,13 +359,8 @@ mod tests {
     #[test]
     fn preview_never_checks_or_installs() {
         let updater = Updater::new(false);
-        assert!(updater.allowed().is_err());
-        assert!(updater
-            .state
-            .disabled
-            .as_deref()
-            .unwrap()
-            .contains("preview"));
+        assert!(updater.allowed(Lang::En).is_err());
+        assert_eq!(updater.state.disabled, Some(UpdateBlock::Preview));
     }
 
     fn portable_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {

@@ -75,6 +75,7 @@ struct Ui {
     saving: Signal<bool>,
     saving_exclusion: Signal<bool>,
     page: Signal<Page>,
+    settings_tab: Signal<SharedString>,
     error: Signal<Option<String>>,
     pending: Signal<Option<Pending>>,
     exclusion: Signal<String>,
@@ -105,7 +106,7 @@ struct Ui {
 
 impl Ui {
     fn tr(self, en: &'static str, zh: &'static str) -> &'static str {
-        if self.draft.with(|config| config.language == "zh") {
+        if self.lang() == Lang::Zh {
             zh
         } else {
             en
@@ -114,6 +115,14 @@ impl Ui {
 
     fn lang(self) -> Lang {
         self.draft.with(|config| Lang::from_str(&config.language))
+    }
+
+    fn locale(self) -> &'static str {
+        crate::i18n::locale(self.lang())
+    }
+
+    fn message(self, key: &str) -> String {
+        t!(key, locale = self.locale())
     }
 
     fn scheme_name(self, schema: Schema) -> String {
@@ -562,6 +571,35 @@ fn picker(
         .into_element()
 }
 
+fn translated_picker(
+    ui: Ui,
+    id: &'static str,
+    en: &'static str,
+    zh: &'static str,
+    choices: &'static [(&'static str, &'static str)],
+    get: fn(&Config) -> String,
+    set: fn(&mut Config, String),
+) -> AnyElement {
+    let language = computed(move || ui.locale());
+    dynamic(move || {
+        let locale = language.get();
+        let items = choices
+            .iter()
+            .map(|(value, key)| (value.to_string(), t!(key, locale = locale)))
+            .collect();
+        picker(
+            ui,
+            id,
+            en,
+            zh,
+            items,
+            move || ui.draft.with(get),
+            move |value| ui.edit(|config| set(config, value)),
+        )
+    })
+    .into_element()
+}
+
 fn config_picker(
     ui: Ui,
     id: &str,
@@ -586,7 +624,9 @@ fn config_picker(
 }
 
 fn new_ui(controller: Controller) -> Ui {
-    Ui {
+    add_translations(serde_json::from_str(crate::i18n::CATALOG).expect("desktop translations"));
+    let ui = Ui {
+        settings_tab: signal("general".into()),
         controller: stored(controller),
         state: signal_with(Snapshot::default(), SignalEquals::Never),
         draft: signal_with(Config::default(), SignalEquals::Never),
@@ -626,7 +666,10 @@ fn new_ui(controller: Controller) -> Ui {
         status_ref: element_ref(),
         json_open: signal(false),
         activity_logs_open: signal(false),
-    }
+    };
+    let language = computed(move || ui.locale());
+    effect(move || set_locale(nsh_core::platform::Locale::parse(language.get())));
+    ui
 }
 
 #[component]
@@ -787,7 +830,11 @@ fn workbench(props: AppProps) -> AnyElement {
             .child(when(move || ui.state.with(|state| state.app_update.available.is_some()), move || {
                 view().mx_6().my_2().p_3().gap_2().rounded(px(6.0)).border_1().border_color(line)
                     .child(text(move || ui.state.with(|state| format!("{} {}", ui.tr("New desktop version available:", "程序有新版本："), state.app_update.available.as_ref().map(|update| update.version.as_str()).unwrap_or_default()))).text_size(px(14.0)))
-                    .child(action(ui, "open-app-update", "View update", "查看更新", ButtonStyle::Quiet, move || ui.navigate(Page::Settings)))
+                    .child(action(ui, "open-app-update", "View update", "查看更新", ButtonStyle::Quiet, move || {
+                        ui.settings_tab.set("updates".into());
+                        ui.navigate(Page::Settings);
+                        ui.content_ref.scroll_to(point(px(0.0), px(0.0)), false);
+                    }))
             }))
             .child(when(move || ui.state.with(|state| !state.warnings.is_empty()), move || {
                 view().mx_6().my_2().p_3().rounded(px(6.0)).border_1().border_color(line)
@@ -798,6 +845,7 @@ fn workbench(props: AppProps) -> AnyElement {
                 view().mx_6().my_2().p_3().rounded(px(6.0)).border_1().border_color(danger).role(AccessibilityRole::Alert)
                     .child(text(move || ui.error.get().or_else(|| ui.state.with(|state| state.error.clone())).unwrap_or_default()).test_id("operation-error").text_size(px(14.0)))
             }))
+            .child(when(move || ui.page.get() == Page::Settings, move || settings_tabs(ui)))
             .child(scroll().test_id("content-scroll").element_ref(&ui.content_ref).flex_1().child(view().p_6().gap_6().w_full().max_w(px(1120.0))
                 .child(when(move || ui.page.get() != Page::Activity && ui.state.with(|s| !s.operation.finished), move || update_experience::operation_timeline(ui)))
                 .child(dynamic(move || match ui.page.get() {
@@ -2240,7 +2288,7 @@ fn rounding(ui: Ui, id: &'static str, light: bool) -> AnyElement {
 }
 
 fn builtin_appearance(ui: Ui) -> AnyElement {
-    let presets = skin::list_available_skins(Lang::En);
+    let presets = skin::list_available_skins(ui.lang());
     let mut list = view().gap_2();
     for (key, name) in &presets {
         let checked_key = key.clone();
@@ -2299,14 +2347,56 @@ fn builtin_appearance(ui: Ui) -> AnyElement {
         .into_element()
 }
 
+fn settings_tabs(ui: Ui) -> AnyElement {
+    let mut strip = nsh_longbridge::tabs_list()
+        .variant(nsh_longbridge::TabsVariant::Line)
+        .accessibility_label(move || Some(ui.tr("Settings", "设置").into()));
+    for name in ["general", "network", "automation", "files", "updates"] {
+        let key = format!("tabs.{name}");
+        strip = strip.child(
+            nsh_longbridge::tabs_trigger()
+                .value(name)
+                .test_id(&format!("settings-{name}"))
+                .child(text(move || ui.message(&key))),
+        );
+    }
+    nsh_longbridge::tabs()
+        .value(move || Some(ui.settings_tab.get()))
+        .on_change(move |value: &SharedString| {
+            ui.settings_tab.set(value.clone());
+            ui.content_ref.scroll_to(point(px(0.0), px(0.0)), false);
+        })
+        .px_6()
+        .bg(surface)
+        .border_b_1()
+        .border_color(line)
+        .child(strip)
+        .into_element()
+}
+
 fn settings(ui: Ui) -> AnyElement {
-    let updates = section(ui, "Application updates", "程序更新")
+    dynamic(move || match ui.settings_tab.get().as_str() {
+        "updates" => update_settings(ui),
+        "network" => network_settings(ui),
+        "automation" => automation_settings(ui),
+        "files" => view()
+            .gap_4()
+            .child(exclusions(ui))
+            .child(completion_tools(ui))
+            .into_element(),
+        _ => general_settings(ui),
+    })
+    .into_element()
+}
+
+fn update_settings(ui: Ui) -> AnyElement {
+    section(ui, "Application updates", "程序更新")
         .child(text(format!("snout {}", env!("CARGO_PKG_VERSION"))).text_size(px(14.0)))
         .child(
             text(move || {
                 ui.state.with(|state| {
                     if let Some(reason) = &state.app_update.disabled {
-                        reason.clone()
+                        ui.message(reason.key())
                     } else if let Some(update) = &state.app_update.available {
                         format!("{} {}", ui.tr("Available:", "可用版本："), update.version)
                     } else if state.app_update.checked {
@@ -2366,127 +2456,174 @@ fn settings(ui: Ui) -> AnyElement {
                         move || ui.request(Pending::AppUpdate),
                     ))
             },
-        ));
-    let column = || view().min_w(px(300.0)).flex_1().gap_4();
-    let general = column()
-        .child(
-            section(ui, "General", "常规")
-                .child(config_picker(
+        ))
+        .into_element()
+}
+
+fn general_settings(ui: Ui) -> AnyElement {
+    section(ui, "General", "常规")
+        .child(config_picker(
+            ui,
+            "language",
+            "Language",
+            "语言",
+            &[("zh", "简体中文"), ("en", "English")],
+            |config| config.language.clone(),
+            |config, value| config.language = value,
+        ))
+        .child(translated_picker(
+            ui,
+            "tui-theme",
+            "Terminal appearance",
+            "终端外观",
+            &[
+                ("auto", "theme.system"),
+                ("light", "theme.light"),
+                ("dark", "theme.dark"),
+            ],
+            |config| config.tui_theme_mode.clone(),
+            |config, value| config.tui_theme_mode = value,
+        ))
+        .child(caption(
+            ui,
+            "Desktop appearance follows your operating system.",
+            "桌面外观跟随操作系统。",
+        ))
+        .child(translated_picker(
+            ui,
+            "data-policy",
+            "User data policy",
+            "用户数据策略",
+            &[
+                ("prompt", "policy.prompt"),
+                ("preserve", "policy.preserve"),
+                ("discard", "policy.discard"),
+            ],
+            |config| config.user_data_policy.clone(),
+            |config, value| config.user_data_policy = value,
+        ))
+        .child(translated_picker(
+            ui,
+            "rime-auto-setup",
+            "Rime integration",
+            "Rime 集成",
+            &[
+                ("ask", "rime.ask"),
+                ("on", "rime.auto"),
+                ("off", "rime.manual"),
+            ],
+            |config| {
+                match config.rime_auto_setup {
+                    None => "ask",
+                    Some(true) => "on",
+                    Some(false) => "off",
+                }
+                .into()
+            },
+            |config, value| {
+                config.rime_auto_setup = match value.as_str() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => None,
+                }
+            },
+        ))
+        .child(when(
+            move || {
+                ui.state.with(|state| {
+                    matches!(
+                        state.appearance,
+                        Some(application::AppearanceTarget::ThemePatch(_))
+                    )
+                })
+            },
+            move || {
+                field(
                     ui,
-                    "language",
-                    "Language",
-                    "语言",
-                    &[("zh", "简体中文"), ("en", "English")],
-                    |config| config.language.clone(),
-                    |config, value| config.language = value,
-                ))
-                .child(config_picker(
-                    ui,
-                    "tui-theme",
-                    "Terminal appearance",
-                    "终端外观",
-                    &[
-                        ("auto", "System / 跟随系统"),
-                        ("light", "Light / 亮色"),
-                        ("dark", "Dark / 暗色"),
-                    ],
-                    |config| config.tui_theme_mode.clone(),
-                    |config, value| config.tui_theme_mode = value,
-                ))
-                .child(caption(
-                    ui,
-                    "Desktop appearance follows your operating system.",
-                    "桌面外观跟随操作系统。",
-                ))
-                .child(config_picker(
-                    ui,
-                    "data-policy",
-                    "User data policy",
-                    "用户数据策略",
-                    &[
-                        ("prompt", "Ask each time / 每次询问"),
-                        ("preserve", "Preserve / 保留"),
-                        ("discard", "Discard / 丢弃"),
-                    ],
-                    |config| config.user_data_policy.clone(),
-                    |config, value| config.user_data_policy = value,
-                ))
-                .child(config_picker(
-                    ui,
-                    "rime-auto-setup",
-                    "Rime integration",
-                    "Rime 集成",
-                    &[
-                        ("ask", "Ask / 询问"),
-                        ("on", "Automatic / 自动"),
-                        ("off", "Manual / 手动"),
-                    ],
-                    |config| {
-                        match config.rime_auto_setup {
-                            None => "ask",
-                            Some(true) => "on",
-                            Some(false) => "off",
-                        }
-                        .into()
-                    },
-                    |config, value| {
-                        config.rime_auto_setup = match value.as_str() {
-                            "on" => Some(true),
-                            "off" => Some(false),
-                            _ => None,
-                        }
-                    },
-                ))
-                .child(when(
-                    move || {
-                        ui.state.with(|state| {
-                            matches!(
-                                state.appearance,
-                                Some(application::AppearanceTarget::ThemePatch(_))
-                            )
-                        })
-                    },
-                    move || {
-                        field(
-                            ui,
-                            "skin-patch-key",
-                            "Default skin patch key",
-                            "默认皮肤补丁 key",
-                            false,
-                            |config| config.skin_patch_key.clone(),
-                            |config, value| config.skin_patch_key = value,
-                        )
-                    },
-                )),
-        )
-        .child(updates)
-        .child(completion_tools(ui));
-    let network = column().child(section(ui, "Downloads & network", "下载与网络")
+                    "skin-patch-key",
+                    "Default skin patch key",
+                    "默认皮肤补丁键",
+                    false,
+                    |config| config.skin_patch_key.clone(),
+                    |config, value| config.skin_patch_key = value,
+                )
+            },
+        ))
+        .into_element()
+}
+
+fn network_settings(ui: Ui) -> AnyElement {
+    section(ui, "Downloads & network", "下载与网络")
             .child(toggle(ui, "mirror", "Use CNB mirror", "使用 CNB 镜像", |config| config.use_mirror, |config, value| config.use_mirror = value))
             .child(config_picker(ui, "download-threads", "Download threads", "下载线程数", &[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")], |config| config.download_threads.to_string(), |config, value| { if let Ok(value) = value.parse() { config.download_threads = value; } }))
             .child(toggle(ui, "proxy-enabled", "Use configured proxy", "使用已配置代理", |config| config.proxy_enabled, |config, value| config.proxy_enabled = value))
             .child(config_picker(ui, "proxy-type", "Proxy type", "代理类型", &[("http", "HTTP"), ("socks5", "SOCKS5")], |config| config.proxy_type.clone(), |config, value| config.proxy_type = value))
             .child(field(ui, "proxy-address", "Proxy address (host:port)", "代理地址（主机:端口）", false, |config| config.proxy_address.clone(), |config, value| config.proxy_address = value))
             .child(caption(ui, "Configured proxy disabled does not disable environment proxies.", "关闭已配置代理不会禁用环境变量中的代理。"))
-            .child(text(move || ui.state.with(|state| state.proxy.clone())).text_size(px(12.0)).text_color(muted))
+            .child(text(move || ui.state.with(|state| state.proxy.label(|key| ui.message(key)))).text_size(px(12.0)).text_color(muted))
             .child(field(ui, "github-token", "GitHub token (optional)", "GitHub 令牌（可选）", true, |config| config.github_token.clone(), |config, value| config.github_token = value))
-            .child(caption(ui, "When blank: GH_TOKEN, GITHUB_TOKEN, then local gh login. Otherwise anonymous access; gh is optional.", "留空时依次使用 GH_TOKEN、GITHUB_TOKEN、本机 gh 登录；均不可用时匿名访问，无需安装 gh。")))
-        .child(section(ui, "Automation", "自动化")
-            .child(toggle(ui, "auto-update", "Update automatically on launch", "启动时自动更新", |config| config.auto_update, |config, value| config.auto_update = value))
-            .child(field(ui, "countdown", "Countdown in seconds (1–60)", "倒计时秒数（1–60）", false, |config| config.auto_update_countdown.to_string(), |config, value| config.auto_update_countdown = value.parse().unwrap_or(0)))
-            .child(toggle(ui, "engine-sync", "Synchronize installed engines", "同步已安装的输入引擎", |config| config.engine_sync_enabled, |config, value| config.engine_sync_enabled = value))
-            .child(toggle(ui, "sync-link", "Use symlinks instead of copies", "使用软链接而不是复制", |config| config.engine_sync_use_link, |config, value| config.engine_sync_use_link = value))
-            .child(field(ui, "pre-hook", "Pre-update hook", "更新前钩子", false, |config| config.pre_update_hook.clone(), |config, value| config.pre_update_hook = value))
-            .child(field(ui, "post-hook", "Post-update hook", "更新后钩子", false, |config| config.post_update_hook.clone(), |config, value| config.post_update_hook = value))
-            .child(caption(ui, "Hooks run local commands with your permissions. Review them before every update.", "钩子以你的权限执行本地命令。每次更新前请仔细核对。")))
-        .child(exclusions(ui));
-    view()
-        .flex_row()
-        .flex_wrap()
-        .items_start()
-        .gap_4()
-        .child(general)
-        .child(network)
+            .child(caption(ui, "When blank: GH_TOKEN, GITHUB_TOKEN, then local gh login. Otherwise anonymous access; gh is optional.", "留空时依次使用 GH_TOKEN、GITHUB_TOKEN 和本机 GitHub CLI 登录凭据。均不可用时匿名访问。"))
+            .into_element()
+}
+
+fn automation_settings(ui: Ui) -> AnyElement {
+    section(ui, "Automation", "自动化")
+        .child(toggle(
+            ui,
+            "auto-update",
+            "Update automatically on launch",
+            "启动时自动更新",
+            |config| config.auto_update,
+            |config, value| config.auto_update = value,
+        ))
+        .child(field(
+            ui,
+            "countdown",
+            "Countdown in seconds (1–60)",
+            "倒计时秒数（1–60）",
+            false,
+            |config| config.auto_update_countdown.to_string(),
+            |config, value| config.auto_update_countdown = value.parse().unwrap_or(0),
+        ))
+        .child(toggle(
+            ui,
+            "engine-sync",
+            "Synchronize installed engines",
+            "同步已安装的输入引擎",
+            |config| config.engine_sync_enabled,
+            |config, value| config.engine_sync_enabled = value,
+        ))
+        .child(toggle(
+            ui,
+            "sync-link",
+            "Use symlinks instead of copies",
+            "使用软链接而不是复制",
+            |config| config.engine_sync_use_link,
+            |config, value| config.engine_sync_use_link = value,
+        ))
+        .child(field(
+            ui,
+            "pre-hook",
+            "Pre-update hook",
+            "更新前钩子",
+            false,
+            |config| config.pre_update_hook.clone(),
+            |config, value| config.pre_update_hook = value,
+        ))
+        .child(field(
+            ui,
+            "post-hook",
+            "Post-update hook",
+            "更新后钩子",
+            false,
+            |config| config.post_update_hook.clone(),
+            |config, value| config.post_update_hook = value,
+        ))
+        .child(caption(
+            ui,
+            "Hooks run local commands with your permissions. Review them before every update.",
+            "钩子以你的权限执行本地命令。每次更新前请仔细核对。",
+        ))
         .into_element()
 }
 
@@ -2761,7 +2898,11 @@ mod app_update_tests {
             },
             ..Snapshot::default()
         });
-        view().flex_1().child(confirmation(ui)).child(settings(ui))
+        view()
+            .flex_1()
+            .child(confirmation(ui))
+            .child(settings_tabs(ui))
+            .child(settings(ui))
     }
 
     #[test]
@@ -2783,6 +2924,8 @@ mod app_update_tests {
             ..EngineConfig::new(root)
         })
         .unwrap();
+        app.wait_for("settings-updates").unwrap();
+        app.press("settings-updates").unwrap();
         app.wait_for("Update fixture notes").unwrap();
         assert!(!app.screen().matches("confirmation").unwrap());
         app.press("install-app-update").unwrap();

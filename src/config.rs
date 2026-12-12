@@ -804,7 +804,6 @@ fn windows_weasel_detected() -> bool {
     windows_rime_user_dir().is_some()
         || windows_registry_query(r"HKLM\SOFTWARE\WOW6432Node\Rime\Weasel", "ServerExecutable")
             .is_some()
-        || windows_registry_query(r"HKCU\Software\Rime\Weasel", "RimeUserDir").is_some()
         || Path::new(r"C:\Program Files\Rime").exists()
 }
 
@@ -815,7 +814,7 @@ fn windows_weasel_detected() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_rime_user_dir() -> Option<PathBuf> {
+pub(crate) fn windows_rime_user_dir() -> Option<PathBuf> {
     windows_registry_query(r"HKCU\Software\Rime\Weasel", "RimeUserDir")
         .or_else(|| windows_registry_query(r"HKLM\SOFTWARE\WOW6432Node\Rime\Weasel", "RimeUserDir"))
         .filter(|value| !value.is_empty())
@@ -828,36 +827,18 @@ fn windows_rime_user_dir() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_registry_query(key: &str, value: &str) -> Option<String> {
-    let output = std::process::Command::new("reg")
-        .args(["query", key, "/v", value])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8(output.stdout).ok()?;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with(value) {
-            continue;
-        }
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let data = parts[2..].join(" ");
-        if !data.is_empty() {
-            return Some(data);
-        }
-    }
-    None
-}
-
-#[cfg(not(target_os = "windows"))]
-#[allow(dead_code)]
-fn windows_registry_query(_key: &str, _value: &str) -> Option<String> {
-    None
+pub(crate) fn windows_registry_query(key: &str, value: &str) -> Option<String> {
+    let (hive, path) = key.split_once('\\')?;
+    let root = match hive {
+        "HKCU" => windows_registry::CURRENT_USER,
+        "HKLM" => windows_registry::LOCAL_MACHINE,
+        _ => return None,
+    };
+    root.open(path)
+        .ok()?
+        .get_string(value)
+        .ok()
+        .filter(|data| !data.is_empty())
 }
 
 #[cfg(test)]

@@ -23,6 +23,11 @@ gradients, emoji icons or animated data.
 - All pages: Longbridge owns button hover, press, focus and disabled feedback.
   Navigation uses a 120ms color transition. Keyboard navigation changes content
   immediately. No moving targets or entrance stagger.
+- Settings: use Longbridge line tabs for General, Network, Automation, Files & tools
+  and Updates. Keep the tab strip above the scrolling panel. Let Longbridge move
+  its selection indicator, with no panel animation. Switch language immediately
+  without resetting the selected tab or draft. Use the draft locale for controls
+  and the saved locale for background operations. Preserve technical identifiers.
 - Settings and schemes: Longbridge switches show the new value on activation.
   Keep draft actions anchored as values change.
 - Overview and activity: update text changes immediately. Only an active check
