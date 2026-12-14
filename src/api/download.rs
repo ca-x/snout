@@ -34,7 +34,12 @@ impl Client {
 
         let t = L10n::new(self.lang);
         let mut last_err = None;
-        let tmp_path = temp_download_path(dest);
+        // 同名镜像包和 GitHub 包可能属于不同版本，不能共用续传数据。
+        let tmp_path = if self.is_mirror_url(url) {
+            temp_download_path(dest).with_extension("cnb.tmp")
+        } else {
+            temp_download_path(dest)
+        };
         let prefer_direct_mirror = self.has_proxy() && self.is_mirror_url(url);
         let desired_threads = config.download_threads.clamp(1, 8);
         for attempt in 0..3 {

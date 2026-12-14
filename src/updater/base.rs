@@ -131,6 +131,19 @@ impl BaseUpdater {
         cancel: Option<&CancelSignal>,
         progress: &mut impl FnMut(UpdateEvent),
     ) -> Result<()> {
+        self.download_archive(info, config, component, cancel, progress)
+            .await?;
+        self.extract_archive(info, config, extract_dest, component, cancel, progress)
+    }
+
+    pub(super) async fn download_archive(
+        &self,
+        info: &UpdateInfo,
+        config: &Config,
+        component: UpdateComponent,
+        cancel: Option<&CancelSignal>,
+        progress: &mut impl FnMut(UpdateEvent),
+    ) -> Result<()> {
         let t = L10n::new(self.lang);
         let zip_path = self.cache_dir.join(&info.name);
         let mut already_verified = false;
@@ -179,7 +192,20 @@ impl BaseUpdater {
             }
         }
 
-        // 解压
+        Ok(())
+    }
+
+    pub(super) fn extract_archive(
+        &self,
+        info: &UpdateInfo,
+        config: &Config,
+        extract_dest: &Path,
+        component: UpdateComponent,
+        cancel: Option<&CancelSignal>,
+        progress: &mut impl FnMut(UpdateEvent),
+    ) -> Result<()> {
+        let t = L10n::new(self.lang);
+        let zip_path = self.cache_dir.join(&info.name);
         if let Some(signal) = cancel {
             signal.checkpoint()?;
         }

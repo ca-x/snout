@@ -196,6 +196,7 @@ impl WanxiangUpdater {
 
         if self.base.client.use_mirror() {
             match self.fetch_mirror_dict_info(dict_zip, cancel).await {
+                Err(err) if err.is::<UpdateCancelled>() => return Err(err),
                 Ok(info) => Some(info),
                 Err(_) => {
                     self.fetch_github_dict_info(schema, dict_zip, cancel)
@@ -270,38 +271,57 @@ impl WanxiangUpdater {
             detail: t.t("update.dict.checking").into(),
         });
 
-        let info = self.check_dict_update(schema, cancel).await?;
+        let mut info = self.check_dict_update(schema, cancel).await?;
         let record_path = self.base.cache_dir.join("dict_record.json");
         let local = BaseUpdater::load_record(&record_path);
 
-        if dict_is_current(&self.base.rime_dir, schema, local.as_ref(), &info) {
-            progress(UpdateEvent {
-                component: UpdateComponent::Dict,
-                phase: UpdatePhase::Finished,
-                progress: 1.0,
-                detail: t.t("update.up_to_date").into(),
-            });
-            return Ok(BaseUpdater::success_result(
-                UpdateComponent::Dict,
-                t.t("update.dict"),
-                &info.tag,
-                &info.tag,
-                t.t("update.up_to_date"),
-            ));
-        }
+        let component = UpdateComponent::Dict;
+        let mut tried_github = false;
+        loop {
+            if dict_is_current(&self.base.rime_dir, schema, local.as_ref(), &info) {
+                progress(UpdateEvent {
+                    component: UpdateComponent::Dict,
+                    phase: UpdatePhase::Finished,
+                    progress: 1.0,
+                    detail: t.t("update.up_to_date").into(),
+                });
+                return Ok(BaseUpdater::success_result(
+                    UpdateComponent::Dict,
+                    t.t("update.dict"),
+                    &info.tag,
+                    &info.tag,
+                    t.t("update.up_to_date"),
+                ));
+            }
 
-        // 下载
-        let dict_dir = self.base.rime_dir.join("dicts");
-        self.base
-            .download_and_extract(
-                &info,
-                config,
-                &dict_dir,
-                UpdateComponent::Dict,
-                cancel,
-                &mut progress,
-            )
-            .await?;
+            // CNB 可能仍列出已失效的附件。切换来源后重新检查本地词库。
+            match self
+                .base
+                .download_archive(&info, config, component, cancel, &mut progress)
+                .await
+            {
+                Ok(()) => break,
+                Err(err) if !tried_github && should_retry_dict_on_github(&info, &err) => {
+                    if let Some(signal) = cancel {
+                        signal.checkpoint()?;
+                    }
+                    tried_github = true;
+                    info = self
+                        .fetch_github_dict_info(schema, &info.name, cancel)
+                        .await?
+                        .with_context(|| format!("{}: {}", t.t("err.no_dict_file"), info.name))?;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        self.base.extract_archive(
+            &info,
+            config,
+            &self.base.rime_dir.join("dicts"),
+            component,
+            cancel,
+            &mut progress,
+        )?;
 
         // 保存记录
         if let Some(signal) = cancel {
@@ -494,6 +514,10 @@ impl WanxiangUpdater {
     }
 }
 
+fn should_retry_dict_on_github(info: &UpdateInfo, error: &anyhow::Error) -> bool {
+    info.url.starts_with(CNB_BASE) && !error.is::<UpdateCancelled>()
+}
+
 pub(crate) fn dict_is_current(
     rime_dir: &Path,
     schema: &Schema,
@@ -609,6 +633,24 @@ mod tests {
         BaseUpdater::save_record(&record_path, &record).expect("cached dictionary record");
         let local = BaseUpdater::load_record(&record_path).expect("read cached dictionary record");
         (info, local)
+    }
+
+    #[test]
+    fn dict_download_retries_only_failed_mirror_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut info, _) = cached_dict_update(dir.path(), &Schema::WanxiangBase);
+        let missing = anyhow::anyhow!("404 Not Found");
+        info.url =
+            format!("{CNB_BASE}/amzxyz/rime-wanxiang/-/releases/download/v1.0.0/base-dicts.zip");
+        assert!(should_retry_dict_on_github(&info, &missing));
+        assert!(!should_retry_dict_on_github(
+            &info,
+            &anyhow::Error::new(UpdateCancelled)
+        ));
+        info.url =
+            "https://github.com/amzxyz/rime_wanxiang/releases/download/dict-nightly/base-dicts.zip"
+                .into();
+        assert!(!should_retry_dict_on_github(&info, &missing));
     }
 
     fn install_dict_files(rime_dir: &Path, files: &[&str]) {
