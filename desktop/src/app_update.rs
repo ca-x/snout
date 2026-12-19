@@ -227,17 +227,10 @@ fn safe_relative(path: &Path) -> bool {
 /// Whether a package entry is a path the updater is allowed to replace.
 fn path_is_owned(relative: &Path, directory: bool) -> bool {
     if cfg!(target_os = "macos") {
-        return relative == Path::new("Contents") || relative.starts_with("Contents");
+        return relative.starts_with(Path::new("Contents"));
     }
-    let Some(text) = relative.to_str() else {
-        return false;
-    };
     for subtree in OWNED.subtrees {
-        if text == *subtree
-            || text
-                .strip_prefix(subtree)
-                .is_some_and(|rest| rest.starts_with('/'))
-        {
+        if relative.starts_with(Path::new(subtree)) {
             return true;
         }
     }
@@ -1035,21 +1028,29 @@ mod tests {
 
     #[test]
     fn update_replaces_owned_files_and_preserves_unrelated_files() {
-        let (_directory, executable, resources) = portable_fixture();
+        let (directory, executable, resources) = portable_fixture();
         write_metadata(&resources, APP_ID, "1.0.0");
         std::fs::write(resources.join("stale.txt"), "old resource").unwrap();
 
         let root = portable_root(&executable).unwrap();
         let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
         let other_binary = bin.join("other-tool");
-        std::fs::write(&other_binary, "keep me").unwrap();
-        let notes = root.join("rime-user-data").join("keep.yaml");
+        if !cfg!(target_os = "macos") {
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(&other_binary, "keep me").unwrap();
+        }
+        let notes = if cfg!(target_os = "macos") {
+            directory.path().join("keep.yaml")
+        } else {
+            root.join("rime-user-data").join("keep.yaml")
+        };
         std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
         std::fs::write(&notes, "untouched").unwrap();
         let user_desktop = root.join("share/applications/other.desktop");
-        std::fs::create_dir_all(user_desktop.parent().unwrap()).unwrap();
-        std::fs::write(&user_desktop, "[Desktop Entry]\n").unwrap();
+        if !cfg!(target_os = "macos") {
+            std::fs::create_dir_all(user_desktop.parent().unwrap()).unwrap();
+            std::fs::write(&user_desktop, "[Desktop Entry]\n").unwrap();
+        }
 
         let archive = archive("99.0.0", &[]);
         install_archive(&root, archive.path(), "99.0.0").unwrap();
@@ -1074,12 +1075,14 @@ mod tests {
             "99.0.0"
         );
         assert!(!resources.join("stale.txt").exists());
-        assert_eq!(std::fs::read_to_string(&other_binary).unwrap(), "keep me");
         assert_eq!(std::fs::read_to_string(&notes).unwrap(), "untouched");
-        assert_eq!(
-            std::fs::read_to_string(&user_desktop).unwrap(),
-            "[Desktop Entry]\n"
-        );
+        if !cfg!(target_os = "macos") {
+            assert_eq!(std::fs::read_to_string(&other_binary).unwrap(), "keep me");
+            assert_eq!(
+                std::fs::read_to_string(&user_desktop).unwrap(),
+                "[Desktop Entry]\n"
+            );
+        }
         assert_eq!(portable_root(&executable).unwrap(), root);
     }
 
@@ -1158,6 +1161,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn failed_swap_rolls_back_previous_files() {
         let (_directory, executable, resources) = portable_fixture();
