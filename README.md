@@ -106,7 +106,7 @@ snout self-update --check --json # 机器可读结果
 ```
 
 TUI 启动时后台检查，按 `U` 打开「程序更新」，查看后再次确认才会安装；安装完成后退出并重新运行。
-桌面便携版在「设置 → 程序更新」确认后安装并重启。更新验证官方来源、SemVer、大小和 SHA-256，不会改动 Rime 数据。
+桌面便携版在「设置 → 程序更新」确认后安装并重启。更新验证官方来源、SemVer、大小和 SHA-256，只替换程序自有路径，不会删除便携目录中的其他文件，也不会改动 Rime 数据。
 **AUR 的 `snout-bin` / `snout-desktop-bin` 及其他系统包管理安装禁止程序自更新，即使以 root 运行也不例外。** 请通过 AUR 助手或包管理器升级。
 `--update` 和输入方案、词库、模型自动更新仍只更新输入法数据，与程序自更新相互独立。
 自行下载的终端程序请保留官方文件名 `snout` / `snout.exe`；开发构建不进行程序自更新。
@@ -577,7 +577,8 @@ with the CLI/TUI `snout-bin` package. Future releases update both AUR packages a
 downloading, verifying and replacing the executable. `--json` is supported on this
 subcommand. The TUI checks in the background and provides a separate `U` update page
 with explicit confirmation and cancellable downloads. After installing, exit and
-run snout again. Portable desktop builds confirm updates in Settings and restart.
+run snout again. Portable desktop builds confirm updates in Settings, replace only
+application-owned files, and restart; unrelated files in the same directory are preserved.
 
 **Both AUR packages (`snout-bin`, `snout-desktop-bin`) disable program self-updates.**
 Use your AUR helper/package manager instead. System package paths are blocked even

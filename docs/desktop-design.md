@@ -22,6 +22,10 @@ with presentation adapted to native controls and terminal cells respectively.
 - Completed, failed and cancelled states remain distinguishable. Raw logs and JSON
   are secondary disclosures. Package-managed self-update and preview restrictions
   apply before any installation side effects, regardless of what the UI displays.
+- Available desktop updates, unreadable installation details and operation errors
+  use semantic `Alert` variants with matching SVG icons. Component freshness and
+  update steps pair color with text and icons; a spinner appears only for real
+  waiting. An empty Activity view explains what will appear there.
 
 ## Visual language
 
@@ -44,7 +48,10 @@ with presentation adapted to native controls and terminal cells respectively.
 ## Controls and interaction
 
 - Use NSH semantic buttons, inputs, selects, switches, progress and modal dialog.
-  App helpers style their parts, disabled, focus, active and selected states.
+  Longbridge supplies styled buttons, alerts, empty states, badges, inputs, selects,
+  switches and icons; app helpers style their parts, disabled, focus, active and
+  selected states. Confirmation actions and the diagnostics disclosure use
+  Longbridge buttons so hover, pressed and focus feedback stay consistent.
 - Keep drafts separate from persisted configuration. Show a fixed save/revert
   strip across destinations when the draft changes. Revert restores the loaded
   configuration. Ordinary saves run directly after validation; model patch changes
@@ -77,8 +84,10 @@ with presentation adapted to native controls and terminal cells respectively.
 ## Motion
 
 Use 120–150 ms color/opacity transitions for control states, selection and switch
-thumb changes. Reveal draft and diagnostic content with a 140 ms opacity change.
-No route choreography, bouncing, artificial waits, sounds or ambient animation.
+thumb changes. Reveal draft, diagnostic, alert and empty-state content with a 140 ms
+opacity change. Status icons swap immediately with their worker event; spinners
+rotate only while work is active. No route choreography, bouncing, artificial waits,
+sounds or ambient animation.
 Native NSH transitions and `Motion::play` honor the OS reduced motion setting;
 the final state is always understandable without motion. Input stays enabled
 through transitions, subject only to the real busy/confirmation state.

@@ -4,7 +4,7 @@
 
 # snout desktop
 
-A native Rust input-method workbench built with NSH 0.9.0 and
+A native Rust input-method workbench built with NSH 0.10.1 and
 [NSH Longbridge](https://longbridge.github.io/nsh-longbridge/). No webview, JavaScript
 runtime, browser assets, or NSH dependencies are added to the root CLI package.
 This directory is a separate Cargo workspace; it consumes `snout` through a path
@@ -77,12 +77,13 @@ component report. This permits testing real JSON export without live effects.
 ## Features
 
 The redesigned workbench uses a persistent icon sidebar, component cards,
-wrapping scheme choices, a candidate-count preview, and grouped settings. A fixed
-save/revert strip keeps drafts visible across pages. Confirmation dialogs support
-Escape; Command/Ctrl+1–5 switches pages and Command/Ctrl+S reviews unsaved changes.
-Control feedback and disclosure animations honor the system reduced-motion
-preference. The app's semantic light/dark tokens and interaction standards live in
-`src/theme.json` and `../docs/desktop-design.md`.
+semantic alerts and empty states, SVG status and progress icons, wrapping scheme
+choices, a candidate-count preview, and grouped settings. A fixed save/revert strip
+keeps drafts visible across pages. Confirmation dialogs support Escape;
+Command/Ctrl+1–5 switches pages and Command/Ctrl+S reviews unsaved changes. Control
+feedback and disclosure animations honor the system reduced-motion preference. The
+app's semantic light/dark tokens and interaction standards live in `src/theme.json`
+and `../docs/desktop-design.md`.
 
 | Page | Shared CLI/TUI capabilities |
 | --- | --- |
@@ -146,10 +147,19 @@ it; fixed-rounding themes do not pretend to offer a toggle.
   A newer release shows its notes; **Update & restart** requires confirmation.
   This is separate from input-method/scheme auto-updates and never changes Rime data.
 - The dedicated worker downloads over HTTPS, checks app identity, SemVer, archive
-  size and SHA-256 with the standalone `nsh-updater` crate, then replaces the portable
-  directory. Installation is serialized with other operations; cancellation interrupts
-  checks/downloads, not the final atomic replacement. Restart waits for the native
-  event loop and existing worker shutdown. Failed verification leaves the app intact.
+  size and SHA-256 with the standalone `nsh-updater` crate, then replaces only paths
+  owned by the desktop package. On Linux these are `nsh/`, `bin/snout-desktop`, the
+  desktop entry and app icons; on Windows they are `nsh/` and `snout-desktop.exe`; on
+  macOS the `.app` bundle is replaced as one unit. Every other file or directory in
+  the portable root is preserved.
+- Archive paths are checked before replacement: traversal, symbolic links, special
+  files, multiple top-level directories, unowned paths and mismatched app ID/version
+  are rejected. Replacement uses a marked staging directory and backup/rollback, so
+  a failed swap restores the previous files. Stale staging directories are removed
+  only when they carry Snout's marker and their owning process has exited.
+  Installation is serialized with other operations; cancellation interrupts
+  checks/downloads, not the final replacement. Restart waits for the native event loop
+  and existing worker shutdown. Failed verification leaves the app intact.
 - **AUR/pacman packages never check, download, install or restart themselves.**
   The PKGBUILD installs `/usr/share/snout-desktop/package-managed`, omits portable
   metadata, and installs under `/usr`, which is blocked even when running as root.
@@ -164,7 +174,7 @@ it; fixed-rounding themes do not pretend to offer a toggle.
   is needed. GitHub HTTPS is the trust root; these manifests are not independently signed.
   macOS packaging applies ad-hoc signing so installer validation can run; Developer ID
   signing/notarization is still needed for trusted distribution to other Macs.
-- The desktop pins NSH and `nsh-updater` to 0.9.0. Snout checks the manifest
+- The desktop pins NSH and `nsh-updater` to 0.10.1. Snout checks the manifest
   application ID before the updater evaluates the version and platform.
   The desktop consumes the shared library without its default `tui` feature.
 

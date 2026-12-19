@@ -11,7 +11,11 @@ use nsh_core::animation::{KeyframeTiming, MotionChannel, MotionSpec};
 use nsh_core::element::{on_key, ImageSrc};
 use nsh_core::file_dialog::SaveDialog;
 use nsh_core::prelude::*;
-use nsh_longbridge::{switch, ButtonVariant};
+use nsh_longbridge::{
+    alert, alert_action, alert_description, alert_title, empty, empty_description, empty_header,
+    empty_media, empty_title, icon, switch, AlertVariant, ButtonVariant, EmptyMediaVariant,
+    IconName,
+};
 use snout::application::{self, UpdateAction};
 use snout::cli::CompletionShell;
 use snout::i18n::Lang;
@@ -828,22 +832,84 @@ fn workbench(props: AppProps) -> AnyElement {
         .child(sidebar(ui))
         .child(view().flex_1().min_w(px(0.0)).child(header(ui)).child(confirmation(ui))
             .child(when(move || ui.state.with(|state| state.app_update.available.is_some()), move || {
-                view().mx_6().my_2().p_3().gap_2().rounded(px(6.0)).border_1().border_color(line)
-                    .child(text(move || ui.state.with(|state| format!("{} {}", ui.tr("New desktop version available:", "程序有新版本："), state.app_update.available.as_ref().map(|update| update.version.as_str()).unwrap_or_default()))).text_size(px(14.0)))
-                    .child(action(ui, "open-app-update", "View update", "查看更新", ButtonStyle::Quiet, move || {
-                        ui.settings_tab.set("updates".into());
-                        ui.navigate(Page::Settings);
-                        ui.content_ref.scroll_to(point(px(0.0), px(0.0)), false);
-                    }))
+                alert()
+                    .variant(AlertVariant::Info)
+                    .icon(Some(IconName::Download))
+                    .test_id("app-update-banner")
+                    .app_class("mx-6 my-2")
+                    .bind_motion(&reveal())
+                    .child(
+                        alert_title().child(
+                            text(move || ui.state.with(|state| {
+                                format!(
+                                    "{} {}",
+                                    ui.tr("New desktop version available:", "程序有新版本："),
+                                    state
+                                        .app_update
+                                        .available
+                                        .as_ref()
+                                        .map(|update| update.version.as_str())
+                                        .unwrap_or_default()
+                                )
+                            }))
+                        ),
+                    )
+                    .child(
+                        alert_action().child(action(
+                            ui,
+                            "open-app-update",
+                            "View update",
+                            "查看更新",
+                            ButtonStyle::Quiet,
+                            move || {
+                                ui.settings_tab.set("updates".into());
+                                ui.navigate(Page::Settings);
+                                ui.content_ref.scroll_to(point(px(0.0), px(0.0)), false);
+                            },
+                        )),
+                    )
             }))
             .child(when(move || ui.state.with(|state| !state.warnings.is_empty()), move || {
-                view().mx_6().my_2().p_3().rounded(px(6.0)).border_1().border_color(line)
-                    .child(caption(ui, "Some installation details could not be read. Settings remain available.", "部分安装信息无法读取，设置仍然可用。"))
-                    .child(text(move || ui.state.with(|state| state.warnings.join("\n"))).test_id("diagnostic-warnings").text_size(px(12.0)).text_color(muted))
+                alert()
+                    .variant(AlertVariant::Warning)
+                    .icon(Some(IconName::TriangleAlert))
+                    .test_id("diagnostic-warning-banner")
+                    .app_class("mx-6 my-2")
+                    .bind_motion(&reveal())
+                    .child(
+                        alert_title().child(text(move || {
+                            ui.tr(
+                                "Some installation details could not be read. Settings remain available.",
+                                "部分安装信息无法读取，设置仍然可用。",
+                            )
+                        })),
+                    )
+                    .child(
+                        alert_description().child(
+                            text(move || ui.state.with(|state| state.warnings.join("\n")))
+                                .test_id("diagnostic-warnings")
+                                .text_size(px(12.0)),
+                        ),
+                    )
             }))
             .child(when(move || ui.error.get().is_some() || ui.state.with(|state| state.error.is_some()), move || {
-                view().mx_6().my_2().p_3().rounded(px(6.0)).border_1().border_color(danger).role(AccessibilityRole::Alert)
-                    .child(text(move || ui.error.get().or_else(|| ui.state.with(|state| state.error.clone())).unwrap_or_default()).test_id("operation-error").text_size(px(14.0)))
+                alert()
+                    .variant(AlertVariant::Destructive)
+                    .icon(Some(IconName::OctagonX))
+                    .test_id("operation-error-banner")
+                    .app_class("mx-6 my-2")
+                    .bind_motion(&reveal())
+                    .child(
+                        alert_description().child(
+                            text(move || {
+                                ui.error
+                                    .get()
+                                    .or_else(|| ui.state.with(|state| state.error.clone()))
+                                    .unwrap_or_default()
+                            })
+                            .test_id("operation-error"),
+                        ),
+                    )
             }))
             .child(when(move || ui.page.get() == Page::Settings, move || settings_tabs(ui)))
             .child(scroll().test_id("content-scroll").element_ref(&ui.content_ref).flex_1().child(view().p_6().gap_6().w_full().max_w(px(1120.0))
@@ -856,7 +922,7 @@ fn workbench(props: AppProps) -> AnyElement {
         .into_element()
 }
 
-fn icon(page: Page) -> AnyElement {
+fn navigation_icon(page: Page) -> AnyElement {
     let paths = match page {
         Page::Overview => "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
         Page::Schemes => "M4 5h16v14H4z M7 9h10 M7 12h2 M11 12h2 M15 12h2 M8 15h8",
@@ -956,7 +1022,7 @@ fn sidebar(ui: Ui) -> AnyElement {
                 .on_press(move || {
                     ui.navigate(page);
                 })
-                .child(icon(page))
+                .child(navigation_icon(page))
                 .child(
                     text(move || ui.tr(en, zh))
                         .font_weight(FontWeight::MEDIUM)
@@ -1348,39 +1414,21 @@ fn confirmation(ui: Ui) -> AnyElement {
                                                 .flex_wrap()
                                                 .gap_3()
                                                 .child(
-                                                    button()
+                                                    nsh_longbridge::button()
+                                                        .variant(ButtonVariant::Outline)
                                                         .test_id("confirm-cancel")
-                                                        .px_4()
-                                                        .py_2()
-                                                        .rounded(px(6.0))
-                                                        .border_1()
-                                                        .border_color(line)
-                                                        .focus(|style| {
-                                                            style
-                                                                .outline(px(2.0))
-                                                                .outline_color(accent)
-                                                                .outline_offset(px(2.0))
+                                                        .on_press(move |_: &_| {
+                                                            ui.cancel_confirmation()
                                                         })
-                                                        .on_press(move || ui.cancel_confirmation())
                                                         .child(text(move || {
                                                             ui.tr("Cancel", "取消")
                                                         })),
                                                 )
                                                 .child(
-                                                    button()
+                                                    nsh_longbridge::button()
+                                                        .variant(ButtonVariant::Default)
                                                         .test_id("confirm-continue")
-                                                        .px_4()
-                                                        .py_2()
-                                                        .rounded(px(6.0))
-                                                        .bg(accent)
-                                                        .text_color(on_accent)
-                                                        .focus(|style| {
-                                                            style
-                                                                .outline(px(2.0))
-                                                                .outline_color(ink)
-                                                                .outline_offset(px(2.0))
-                                                        })
-                                                        .on_press(move || ui.confirm(true))
+                                                        .on_press(move |_: &_| ui.confirm(true))
                                                         .child(text(move || {
                                                             if pending == Some(Pending::Install) {
                                                                 ui.tr("Keep data & install", "保留数据并安装")
@@ -1403,21 +1451,12 @@ fn confirmation(ui: Ui) -> AnyElement {
                                                             })
                                                     },
                                                     move || {
-                                                        button()
+                                                        nsh_longbridge::button()
+                                                            .variant(ButtonVariant::Destructive)
                                                             .test_id("confirm-discard")
-                                                            .px_4()
-                                                            .py_2()
-                                                            .rounded(px(6.0))
-                                                            .border_1()
-                                                            .border_color(danger)
-                                                            .text_color(danger)
-                                                            .focus(|style| {
-                                                                style
-                                                                    .outline(px(2.0))
-                                                                    .outline_color(accent)
-                                                                    .outline_offset(px(2.0))
+                                                            .on_press(move |_: &_| {
+                                                                ui.confirm(false)
                                                             })
-                                                            .on_press(move || ui.confirm(false))
                                                             .child(text(move || {
                                                                 ui.tr(
                                                         "Discard user data and continue",
@@ -1533,12 +1572,11 @@ fn overview(ui: Ui) -> AnyElement {
                 ))),
         )
         .child(
-            button()
+            nsh_longbridge::button()
+                .variant(ButtonVariant::Ghost)
+                .size(nsh_longbridge::Size::Sm)
                 .test_id("toggle-diagnostics")
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .py_2()
+                .self_start()
                 .accessibility_label(move || {
                     Some(
                         ui.tr(
@@ -1548,21 +1586,20 @@ fn overview(ui: Ui) -> AnyElement {
                         .into(),
                     )
                 })
-                .focus(|style| style.outline(px(2.0)).outline_color(accent))
-                .on_press(move || ui.diagnostics_open.update(|open| *open = !*open))
+                .on_press(move |_: &_| ui.diagnostics_open.update(|open| *open = !*open))
                 .child(
-                    text(move || {
-                        if ui.diagnostics_open.get() {
-                            "−"
-                        } else {
-                            "+"
-                        }
-                    })
-                    .text_color(muted),
+                    icon()
+                        .name(move || {
+                            if ui.diagnostics_open.get() {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            }
+                        })
+                        .size(nsh_longbridge::Size::Sm),
                 )
                 .child(
                     text(move || ui.tr("Diagnostics & file locations", "诊断与文件位置"))
-                        .text_color(muted)
                         .text_size(px(13.0)),
                 ),
         )
@@ -2430,23 +2467,30 @@ fn update_settings(ui: Ui) -> AnyElement {
         .child(when(
             move || ui.state.with(|state| state.app_update.available.is_some()),
             move || {
-                view()
-                    .gap_2()
+                alert()
+                    .variant(AlertVariant::Info)
+                    .icon(Some(IconName::Download))
+                    .test_id("app-update-ready")
+                    .bind_motion(&reveal())
+                    .child(alert_title().child(text(move || {
+                        ui.tr("Update ready to install", "更新已可安装")
+                    })))
                     .child(
-                        text(move || {
-                            ui.state.with(|state| {
-                                state
-                                    .app_update
-                                    .available
-                                    .as_ref()
-                                    .and_then(|update| update.notes.clone())
-                                    .unwrap_or_default()
+                        alert_description().child(
+                            text(move || {
+                                ui.state.with(|state| {
+                                    state
+                                        .app_update
+                                        .available
+                                        .as_ref()
+                                        .and_then(|update| update.notes.clone())
+                                        .unwrap_or_default()
+                                })
                             })
-                        })
-                        .text_size(px(14.0))
-                        .text_color(muted),
+                            .text_size(px(13.0)),
+                        ),
                     )
-                    .child(action_enabled(
+                    .child(alert_action().child(action_enabled(
                         ui,
                         "install-app-update",
                         "Update & restart",
@@ -2454,7 +2498,7 @@ fn update_settings(ui: Ui) -> AnyElement {
                         ButtonStyle::Primary,
                         move || !ui.locked() && !ui.dirty.get(),
                         move || ui.request(Pending::AppUpdate),
-                    ))
+                    )))
             },
         ))
         .into_element()
@@ -2779,11 +2823,27 @@ fn activity(ui: Ui) -> AnyElement {
                 .child(when(
                     move || ui.state.with(|state| state.activity.is_empty()),
                     move || {
-                        caption(
-                            ui,
-                            "Updates and installations will appear here.",
-                            "更新和安装记录会显示在这里。",
-                        )
+                        empty()
+                            .test_id("activity-empty")
+                            .app_class("border py-5")
+                            .bind_motion(&reveal())
+                            .child(
+                                empty_header()
+                                    .child(
+                                        empty_media()
+                                            .variant(EmptyMediaVariant::Icon)
+                                            .child(icon().name(IconName::Activity)),
+                                    )
+                                    .child(empty_title().child(text(move || {
+                                        ui.tr("No activity yet", "暂无操作记录")
+                                    })))
+                                    .child(empty_description().child(text(move || {
+                                        ui.tr(
+                                            "Updates and installations will appear here.",
+                                            "更新和安装记录会显示在这里。",
+                                        )
+                                    }))),
+                            )
                     },
                 ))
                 .child(
@@ -3249,6 +3309,7 @@ mod theme_tests {
         app.press("theme-market-tab").unwrap();
         app.wait_for("theme-market-list").unwrap();
         app.scroll("theme-market-list", px(1100.0)).unwrap();
+        app.settle();
         let rows = |app: &Headless| {
             app.screen()
                 .texts()
@@ -3261,10 +3322,16 @@ mod theme_tests {
         assert!(!before.is_empty());
         app.press("fixture-download-error").unwrap();
         app.wait_for("theme-operation-error").unwrap();
+        let after = rows(&app);
+        assert!(!after.is_empty());
         assert_eq!(
-            rows(&app),
-            before,
-            "status updates must not remount and reset the market list"
+            after.last(),
+            before.last(),
+            "scrolled position must not reset"
+        );
+        assert!(
+            before.ends_with(&after),
+            "status updates must keep the scrolled viewport: {before:?} -> {after:?}"
         );
     }
 

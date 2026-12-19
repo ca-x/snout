@@ -37,6 +37,16 @@ fn status_color(state: ComponentState) -> AdaptiveColor {
     }
 }
 
+fn component_icon(state: ComponentState) -> IconName {
+    match state {
+        ComponentState::Latest => IconName::CircleCheck,
+        ComponentState::UpdateAvailable | ComponentState::NotInstalled => IconName::Download,
+        ComponentState::CheckFailed => IconName::TriangleAlert,
+        ComponentState::Unsupported => IconName::Minus,
+        ComponentState::Unchecked => IconName::Info,
+    }
+}
+
 fn loading_dot() -> AnyElement {
     let pulse = motion().entering(
         MotionSpec::new(KeyframeTiming::new(900.0).infinite())
@@ -150,20 +160,56 @@ pub(super) fn component_cards(ui: Ui) -> AnyElement {
                                             .font_weight(FontWeight::MEDIUM),
                                     )
                                     .child(
-                                        text(move || {
-                                            if ui.state.with(|state| state.checking_updates)
-                                                && status(ui, index).state
-                                                    != ComponentState::Unsupported
-                                            {
-                                                ui.tr("Checking…", "正在检查…").to_string()
-                                            } else {
-                                                status(ui, index).label(lang(ui)).to_string()
-                                            }
-                                        })
-                                        .test_id(&format!("status-{id}"))
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || status_color(status(ui, index).state)),
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                icon()
+                                                    .name(move || {
+                                                        let current = status(ui, index);
+                                                        if ui
+                                                            .state
+                                                            .with(|state| state.checking_updates)
+                                                            && current.state
+                                                                != ComponentState::Unsupported
+                                                        {
+                                                            IconName::LoaderCircle
+                                                        } else {
+                                                            component_icon(current.state)
+                                                        }
+                                                    })
+                                                    .size(nsh_longbridge::Size::Sm)
+                                                    .spin(move || {
+                                                        ui.state
+                                                            .with(|state| state.checking_updates)
+                                                            && status(ui, index).state
+                                                                != ComponentState::Unsupported
+                                                    })
+                                                    .text_color(move || {
+                                                        status_color(status(ui, index).state)
+                                                    }),
+                                            )
+                                            .child(
+                                                text(move || {
+                                                    if ui.state.with(|state| state.checking_updates)
+                                                        && status(ui, index).state
+                                                            != ComponentState::Unsupported
+                                                    {
+                                                        ui.tr("Checking…", "正在检查…").to_string()
+                                                    } else {
+                                                        status(ui, index)
+                                                            .label(lang(ui))
+                                                            .to_string()
+                                                    }
+                                                })
+                                                .test_id(&format!("status-{id}"))
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || {
+                                                    status_color(status(ui, index).state)
+                                                }),
+                                            ),
                                     ),
                             )
                             .child(
@@ -243,6 +289,15 @@ fn step_color(state: StepState) -> AdaptiveColor {
     }
 }
 
+fn step_icon(state: StepState) -> IconName {
+    match state {
+        StepState::Active => IconName::LoaderCircle,
+        StepState::Complete => IconName::Check,
+        StepState::Failed => IconName::X,
+        StepState::Cancelled | StepState::Skipped | StepState::Pending => IconName::Minus,
+    }
+}
+
 pub(super) fn operation_timeline(ui: Ui) -> AnyElement {
     when(move || ui.state.with(|state| !state.operation.components.is_empty()), move || {
         section(ui, "Installation progress", "安装与更新进度").test_id("operation-timeline")
@@ -262,10 +317,23 @@ pub(super) fn operation_timeline(ui: Ui) -> AnyElement {
                             .child(when(move || entry.get().state == StepState::Active, loading_dot))
                             .child(text(move || entry.get().label(lang(ui))).text_size(px(13.0)).text_color(move || step_color(entry.get().state))))
                         .child(view().flex_row().flex_wrap().gap_3().children(Stage::ALL.into_iter().map(move |stage| {
-                            text(move || {
-                                let state = entry.get().step_state(stage);
-                                format!("{} {}", match state { StepState::Complete => "✓", StepState::Skipped => "–", StepState::Failed => "×", StepState::Cancelled => "–", _ => "·" }, stage.label(lang(ui)))
-                            }).text_size(px(12.0)).text_color(move || step_color(entry.get().step_state(stage))).into_element()
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    icon()
+                                        .name(move || step_icon(entry.get().step_state(stage)))
+                                        .size(nsh_longbridge::Size::Xs)
+                                        .spin(move || entry.get().step_state(stage) == StepState::Active)
+                                        .text_color(move || step_color(entry.get().step_state(stage))),
+                                )
+                                .child(
+                                    text(move || stage.label(lang(ui)))
+                                        .text_size(px(12.0))
+                                        .text_color(move || step_color(entry.get().step_state(stage))),
+                                )
+                                .into_element()
                         }).collect::<Vec<_>>())))
             }))
     }).into_element()

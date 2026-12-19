@@ -79,12 +79,12 @@ fn scheme_family(ui: Ui, schema: Schema) -> AnyElement {
                         .number_of_lines(1),
                 ),
         )
-        .child(
-            text(move || if checked() { "✓" } else { "" })
-                .accessible(false)
+        .child(when(checked, move || {
+            icon()
+                .name(IconName::Check)
+                .size(nsh_longbridge::Size::Sm)
                 .text_color(accent)
-                .text_size(px(16.0)),
-        )
+        }))
         .into_element()
 }
 

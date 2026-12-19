@@ -2,13 +2,14 @@
 
 use crate::i18n::message;
 use anyhow::{bail, ensure, Context, Result};
-use nsh_updater::{install::Installation, Available, Download};
+use nsh_updater::{Available, Download};
 use snout::i18n::Lang;
 use snout::types::{CancelSignal, Config};
 use snout::updater::{UpdateComponent, UpdateEvent, UpdatePhase};
+use std::fs;
 use std::future::Future;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -17,6 +18,9 @@ const REPOSITORY: &str = "ca-x/snout";
 const MANAGED: &str = "package-managed";
 const MAX_MANIFEST: u64 = 1024 * 1024;
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
+const STAGING_PREFIX: &str = ".snout-update-";
+const STAGING_MARKER: &str = ".snout-update-staging";
+const STAGING_MARKER_CONTENT: &[u8] = b"snout-desktop\n";
 static RESTART: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +68,40 @@ pub(crate) struct Updater {
     executable: Option<PathBuf>,
 }
 
+/// Paths a portable package owns in its installation root.
+///
+/// An update replaces only these paths; other files and directories that share
+/// the installation root are never moved, overwritten, or deleted.
+struct Owned {
+    /// Directories replaced as whole subtrees, relative to the root.
+    subtrees: &'static [&'static str],
+    /// Regular files replaced individually, relative to the root.
+    files: &'static [&'static str],
+}
+
+const OWNED: Owned = if cfg!(target_os = "windows") {
+    Owned {
+        subtrees: &["nsh"],
+        files: &["snout-desktop.exe"],
+    }
+} else if cfg!(target_os = "macos") {
+    // The `.app` bundle is the installation unit and is replaced as a whole.
+    Owned {
+        subtrees: &[],
+        files: &[],
+    }
+} else {
+    Owned {
+        subtrees: &["nsh"],
+        files: &[
+            "bin/snout-desktop",
+            "share/applications/io.github.snout.desktop.desktop",
+            "share/icons/hicolor/256x256/apps/io.github.snout.desktop.png",
+            "share/icons/hicolor/512x512/apps/io.github.snout.desktop.png",
+        ],
+    }
+};
+
 fn check_manifest(config: &nsh_updater::Config, bytes: &[u8]) -> Result<Option<Available>> {
     let manifest: nsh_updater::Manifest = serde_json::from_slice(bytes)?;
     ensure!(manifest.id == APP_ID, "Unexpected desktop application ID");
@@ -100,6 +138,24 @@ fn protected_path(path: &Path) -> bool {
         })
 }
 
+fn package_executable() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Contents/MacOS/snout-desktop"
+    } else if cfg!(windows) {
+        "snout-desktop.exe"
+    } else {
+        "bin/snout-desktop"
+    }
+}
+
+fn package_resources() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Contents/Resources/nsh"
+    } else {
+        "nsh"
+    }
+}
+
 fn portable_root(executable: &Path) -> Result<PathBuf> {
     ensure!(!protected_path(executable), UpdateBlock::Managed);
     let parent = executable.parent().context("executable has no parent")?;
@@ -113,6 +169,12 @@ fn portable_root(executable: &Path) -> Result<PathBuf> {
     } else {
         parent
     };
+    if cfg!(target_os = "macos") {
+        ensure!(
+            root.extension().is_some_and(|extension| extension == "app"),
+            UpdateBlock::PortableRequired
+        );
+    }
     ensure!(
         !root.join(MANAGED).exists() && !parent.join(MANAGED).exists(),
         UpdateBlock::Managed
@@ -121,36 +183,474 @@ fn portable_root(executable: &Path) -> Result<PathBuf> {
         !root.join("share/snout-desktop").join(MANAGED).exists(),
         UpdateBlock::Managed
     );
-    let resources = if cfg!(target_os = "macos") {
-        root.join("Contents/Resources/nsh")
-    } else {
-        root.join("nsh")
-    };
+    let resources = root.join(package_resources());
     ensure!(!resources.join(MANAGED).exists(), UpdateBlock::Managed);
     let metadata: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(resources.join("app.json")).context(UpdateBlock::PortableRequired)?,
+        &fs::read(resources.join("app.json")).context(UpdateBlock::PortableRequired)?,
     )?;
     ensure!(metadata["id"] == APP_ID, "Not a snout portable package");
-    let expected = if cfg!(target_os = "macos") {
-        "Contents/MacOS/snout-desktop"
-    } else if cfg!(windows) {
-        "snout-desktop.exe"
-    } else {
-        "bin/snout-desktop"
-    };
     ensure!(
-        root.join(expected) == executable,
+        root.join(package_executable()) == executable,
         "Unexpected portable executable layout"
     );
     Ok(root.to_owned())
 }
 
-fn installation(executable: &Path) -> Result<Installation> {
+fn writable(root: &Path) -> bool {
+    let parent = root.parent().unwrap_or(root);
+    let Ok(_parent_probe) = tempfile::Builder::new()
+        .prefix(".snout-write-probe-")
+        .tempfile_in(parent)
+    else {
+        return false;
+    };
+    tempfile::Builder::new()
+        .prefix(".snout-write-probe-")
+        .tempfile_in(root)
+        .is_ok()
+}
+
+fn installation_root(executable: &Path) -> Result<PathBuf> {
     let root = portable_root(executable)?;
-    let installation =
-        Installation::directory(&root, executable).context("invalid installation")?;
-    ensure!(installation.can_install(), UpdateBlock::ReadOnly);
-    Ok(installation)
+    ensure!(writable(&root), UpdateBlock::ReadOnly);
+    Ok(root)
+}
+
+/// Whether `path` lists only components that stay inside its base directory.
+fn safe_relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
+/// Whether a package entry is a path the updater is allowed to replace.
+fn path_is_owned(relative: &Path, directory: bool) -> bool {
+    if cfg!(target_os = "macos") {
+        return relative == Path::new("Contents") || relative.starts_with("Contents");
+    }
+    let Some(text) = relative.to_str() else {
+        return false;
+    };
+    for subtree in OWNED.subtrees {
+        if text == *subtree
+            || text
+                .strip_prefix(subtree)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return true;
+        }
+    }
+    for file in OWNED.files {
+        let owned = Path::new(file);
+        if directory {
+            if owned.starts_with(relative) && owned != relative {
+                return true;
+            }
+        } else if owned == relative {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns the single top-level directory an archive unpacked into `directory`.
+fn single_entry(directory: &Path) -> Result<PathBuf> {
+    let mut entries = fs::read_dir(directory).context("read staging directory")?;
+    let Some(entry) = entries
+        .next()
+        .transpose()
+        .context("read staging directory")?
+    else {
+        bail!("update archive is empty");
+    };
+    ensure!(
+        entries.next().transpose()?.is_none(),
+        "update archive must contain one top-level directory"
+    );
+    let path = entry.path();
+    let metadata = fs::symlink_metadata(&path)?;
+    ensure!(
+        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        "update archive must contain one top-level directory"
+    );
+    Ok(path)
+}
+
+fn is_tar(file: &mut fs::File) -> Result<bool> {
+    use std::io::{Read, Seek};
+    let mut header = [0u8; 512];
+    let read = file.read(&mut header)?;
+    file.rewind()?;
+    Ok(read == header.len() && &header[257..262] == b"ustar")
+}
+
+fn unpack_tar<R: std::io::Read>(tar: &mut tar::Archive<R>, into: &Path) -> Result<()> {
+    let mut entries = 0_usize;
+    for entry in tar.entries().context("read update archive")? {
+        let mut entry = entry.context("read update archive entry")?;
+        let path = entry.path().context("read archive path")?.into_owned();
+        ensure!(
+            safe_relative(&path),
+            "archive entry escapes the staging directory: {}",
+            path.display()
+        );
+        let kind = entry.header().entry_type();
+        ensure!(
+            kind.is_file() || kind.is_dir(),
+            "archive entry is not a regular file or directory: {}",
+            path.display()
+        );
+        ensure!(
+            entry
+                .unpack_in(into)
+                .context("unpack update archive entry")?,
+            "archive entry escapes the staging directory: {}",
+            path.display()
+        );
+        entries += 1;
+    }
+    ensure!(entries > 0, "update archive is empty");
+    Ok(())
+}
+
+fn unpack_zip(file: fs::File, into: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(file).context("invalid update archive")?;
+    ensure!(!archive.is_empty(), "update archive is empty");
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .context("read update archive entry")?;
+        let Some(path) = entry.enclosed_name() else {
+            bail!("archive entry escapes the staging directory");
+        };
+        ensure!(
+            safe_relative(&path),
+            "archive entry escapes the staging directory: {}",
+            path.display()
+        );
+        #[cfg(unix)]
+        {
+            if entry
+                .unix_mode()
+                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+            {
+                bail!("archive entry is a symbolic link: {}", path.display());
+            }
+        }
+    }
+    archive.extract(into).context("unpack update archive")?;
+    Ok(())
+}
+
+/// Unpacks a `.tar.gz`, `.tar`, or `.zip` update and returns its single top directory.
+fn unpack(archive: &Path, into: &Path) -> Result<PathBuf> {
+    let mut file = fs::File::open(archive).context("open update archive")?;
+    let mut magic = [0u8; 2];
+    std::io::Read::read_exact(&mut file, &mut magic)?;
+    std::io::Seek::rewind(&mut file)?;
+    match &magic {
+        [0x1f, 0x8b] => {
+            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+            tar.set_preserve_permissions(true);
+            unpack_tar(&mut tar, into)?;
+        }
+        _ if is_tar(&mut file)? => {
+            let mut tar = tar::Archive::new(file);
+            tar.set_preserve_permissions(true);
+            unpack_tar(&mut tar, into)?;
+        }
+        b"PK" => unpack_zip(file, into)?,
+        _ => bail!("unsupported update archive format"),
+    }
+    single_entry(into)
+}
+
+fn validate_tree(package: &Path) -> Result<()> {
+    let mut pending = vec![package.to_owned()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).context("read update archive tree")? {
+            let entry = entry.context("read update archive tree")?;
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(package)
+                .context("archive path escaped its package")?;
+            let metadata = fs::symlink_metadata(&path)?;
+            ensure!(
+                !metadata.file_type().is_symlink(),
+                "update contains a symbolic link: {}",
+                relative.display()
+            );
+            let is_dir = metadata.is_dir();
+            ensure!(
+                is_dir || metadata.is_file(),
+                "update contains an unsupported entry: {}",
+                relative.display()
+            );
+            ensure!(
+                path_is_owned(relative, is_dir),
+                "update contains a path snout does not own: {}",
+                relative.display()
+            );
+            if is_dir {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_package(package: &Path, version: &str) -> Result<()> {
+    if cfg!(target_os = "macos") {
+        ensure!(
+            package
+                .extension()
+                .is_some_and(|extension| extension == "app"),
+            "update is not a macOS app bundle"
+        );
+        ensure!(
+            package.join("Contents/Info.plist").is_file(),
+            "update has no Info.plist"
+        );
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &fs::read(package.join(package_resources()).join("app.json"))
+            .context("update has no portable metadata")?,
+    )
+    .context("invalid portable metadata")?;
+    ensure!(
+        metadata["id"] == APP_ID,
+        "update is not a snout desktop package"
+    );
+    ensure!(
+        metadata["version"] == version,
+        "update version does not match the manifest"
+    );
+    let executable = package.join(package_executable());
+    let executable_metadata =
+        fs::symlink_metadata(&executable).context("update has no executable")?;
+    ensure!(
+        executable_metadata.is_file() && !executable_metadata.file_type().is_symlink(),
+        "update executable is not a regular file"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        ensure!(
+            executable_metadata.permissions().mode() & 0o111 != 0,
+            "update executable is not executable"
+        );
+    }
+    validate_tree(package)
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            fs::remove_dir_all(path)
+        }
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn ensure_no_symlink_ancestors(root: &Path, relative: &Path) -> Result<()> {
+    let mut path = root.to_owned();
+    for component in relative.components() {
+        path.push(component);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                bail!(
+                    "refusing to replace through a symbolic link: {}",
+                    path.display()
+                )
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the files and subtrees listed in [`OWNED`], rolling back on failure.
+fn replace_owned(root: &Path, package: &Path, backup: &Path) -> Result<()> {
+    let mut entries: Vec<PathBuf> = OWNED
+        .subtrees
+        .iter()
+        .chain(OWNED.files.iter())
+        .map(PathBuf::from)
+        .collect();
+    entries.sort();
+    let mut applied: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let result = (|| -> Result<()> {
+        for (index, relative) in entries.into_iter().enumerate() {
+            ensure_no_symlink_ancestors(root, &relative)?;
+            let source = package.join(&relative);
+            let destination = root.join(&relative);
+            let old_exists = destination.symlink_metadata().is_ok();
+            let new_exists = source.symlink_metadata().is_ok();
+            if !old_exists && !new_exists {
+                continue;
+            }
+            let saved = if old_exists {
+                let saved = backup.join(index.to_string());
+                fs::rename(&destination, &saved)
+                    .with_context(|| format!("move aside {}", relative.display()))?;
+                Some(saved)
+            } else {
+                None
+            };
+            applied.push((destination.clone(), saved));
+            if new_exists {
+                if let Some(parent) = destination.parent() {
+                    fs::create_dir_all(parent)
+                        .with_context(|| format!("create {}", parent.display()))?;
+                }
+                fs::rename(&source, &destination)
+                    .with_context(|| format!("install {}", relative.display()))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for (destination, saved) in applied.into_iter().rev() {
+            let _ = remove_path(&destination);
+            if let Some(saved) = saved {
+                if let Some(parent) = destination.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::rename(&saved, &destination);
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn swap_bundle(root: &Path, package: &Path, backup: &Path) -> Result<()> {
+    let old = backup.join("old");
+    fs::rename(root, &old).context("move the installed app bundle aside")?;
+    if let Err(error) = fs::rename(package, root) {
+        let _ = fs::rename(&old, root);
+        return Err(error).context("install the updated app bundle");
+    }
+    Ok(())
+}
+
+/// Installs a verified archive, replacing only paths snout owns in `root`.
+fn install_archive(root: &Path, archive: &Path, version: &str) -> Result<()> {
+    let parent = root
+        .parent()
+        .context("installation root has no parent directory")?;
+    let staging = tempfile::Builder::new()
+        .prefix(&format!("{STAGING_PREFIX}{}-", std::process::id()))
+        .tempdir_in(parent)
+        .context("create update staging directory")?;
+    fs::write(staging.path().join(STAGING_MARKER), STAGING_MARKER_CONTENT)
+        .context("mark update staging directory")?;
+    let unpacked = staging.path().join("package");
+    fs::create_dir(&unpacked).context("create update package directory")?;
+    let package = unpack(archive, &unpacked)?;
+    check_package(&package, version)?;
+    let backup = staging.path().join("backup");
+    fs::create_dir(&backup)?;
+    if cfg!(target_os = "macos") {
+        swap_bundle(root, &package, &backup)?;
+    } else {
+        replace_owned(root, &package, &backup)?;
+    }
+    Ok(())
+}
+
+/// Whether `pid` still refers to a live process; unreadable probes assume it is live.
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    const EPERM: i32 = 1;
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    // SAFETY: kill(pid, 0) sends no signal and only probes whether the process exists.
+    let result = unsafe { kill(pid, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(EPERM)
+}
+
+/// Whether `pid` still refers to a live process; unreadable probes assume it is live.
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    const STILL_ACTIVE: u32 = 259;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(handle: *mut c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: null handles are checked and every opened handle is closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // ERROR_INVALID_PARAMETER for a nonzero PID means no such process;
+            // access-denied and other failures keep the staging directory.
+            return std::io::Error::last_os_error().raw_os_error() != Some(ERROR_INVALID_PARAMETER);
+        }
+        let mut code = 0;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        ok != 0 && code == STILL_ACTIVE
+    }
+}
+
+/// Removes staging directories left by updates whose process exited.
+fn remove_stale_staging(root: &Path) {
+    let Some(parent) = root.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let own_pid = std::process::id();
+    for entry in entries.flatten() {
+        if !entry
+            .file_type()
+            .is_ok_and(|file_type| file_type.is_dir() && !file_type.is_symlink())
+        {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(rest) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(STAGING_PREFIX))
+        else {
+            continue;
+        };
+        let Some(pid) = rest
+            .split('-')
+            .next()
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let marker = entry.path().join(STAGING_MARKER);
+        let marked = fs::symlink_metadata(&marker)
+            .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+            && fs::read(&marker).is_ok_and(|content| content == STAGING_MARKER_CONTENT);
+        if marked && pid != own_pid && !process_alive(pid) {
+            let _ = remove_path(&entry.path());
+        }
+    }
 }
 
 impl Updater {
@@ -160,12 +660,12 @@ impl Updater {
             executable
                 .as_deref()
                 .context("Cannot locate running executable")
-                .and_then(installation)
+                .and_then(installation_root)
         } else {
             Err(UpdateBlock::Preview.into())
         };
-        if let Ok(installation) = &result {
-            installation.remove_leftovers();
+        if let Ok(root) = &result {
+            remove_stale_staging(root);
         }
         Self {
             state: State {
@@ -181,11 +681,11 @@ impl Updater {
         }
     }
 
-    fn allowed(&self, lang: Lang) -> Result<Installation> {
+    fn allowed(&self, lang: Lang) -> Result<PathBuf> {
         if let Some(reason) = &self.state.disabled {
             bail!(message(lang, reason.key()));
         }
-        installation(self.executable.as_deref().context("missing executable")?)
+        installation_root(self.executable.as_deref().context("missing executable")?)
     }
 
     pub async fn check(&mut self, settings: &Config, cancel: &CancelSignal) -> Result<()> {
@@ -258,7 +758,8 @@ impl Updater {
         archive.flush()?;
         cancel.checkpoint()?;
         emit(UpdatePhase::Applying, 0.95, message(lang, "update.install"));
-        self.allowed(lang)?.install(archive.path())?;
+        let root = self.allowed(lang)?;
+        install_archive(&root, archive.path(), &update.version)?;
         self.state.installed = true;
         emit(
             UpdatePhase::Finished,
@@ -370,42 +871,129 @@ mod tests {
         } else {
             directory.path().join("snout")
         };
-        let executable = root.join(if cfg!(target_os = "macos") {
-            "Contents/MacOS/snout-desktop"
-        } else if cfg!(windows) {
-            "snout-desktop.exe"
-        } else {
-            "bin/snout-desktop"
-        });
-        let resources = root.join(if cfg!(target_os = "macos") {
-            "Contents/Resources/nsh"
-        } else {
-            "nsh"
-        });
+        let executable = root.join(package_executable());
+        let resources = root.join(package_resources());
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&resources).unwrap();
         std::fs::write(&executable, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         (directory, executable, resources)
+    }
+
+    fn write_metadata(resources: &Path, id: &str, version: &str) {
+        std::fs::write(
+            resources.join("app.json"),
+            serde_json::to_vec(&serde_json::json!({"id": id, "version": version})).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn archive_with_id(
+        id: &str,
+        version: &str,
+        extra: &[(&str, &[u8])],
+    ) -> tempfile::NamedTempFile {
+        let top = if cfg!(target_os = "macos") {
+            "snout.app"
+        } else {
+            "snout-v99"
+        };
+        let payload = b"replacement executable";
+        let mut entries: Vec<(String, Vec<u8>, u32)> = vec![
+            (
+                format!("{top}/{}", package_executable()),
+                payload.to_vec(),
+                0o755,
+            ),
+            (
+                format!("{top}/{}/app.json", package_resources()),
+                serde_json::to_vec(&serde_json::json!({"id": id, "version": version})).unwrap(),
+                0o644,
+            ),
+        ];
+        if cfg!(target_os = "macos") {
+            entries.push((
+                format!("{top}/Contents/Info.plist"),
+                b"<plist version=\"1.0\"><dict/></plist>".to_vec(),
+                0o644,
+            ));
+        }
+        if cfg!(target_os = "linux") {
+            for (relative, data) in [
+                (
+                    "share/applications/io.github.snout.desktop.desktop",
+                    &b"[Desktop Entry]\n"[..],
+                ),
+                (
+                    "share/icons/hicolor/256x256/apps/io.github.snout.desktop.png",
+                    &b"icon-256"[..],
+                ),
+                (
+                    "share/icons/hicolor/512x512/apps/io.github.snout.desktop.png",
+                    &b"icon-512"[..],
+                ),
+            ] {
+                entries.push((format!("{top}/{relative}"), data.to_vec(), 0o644));
+            }
+        }
+        for (relative, data) in extra {
+            entries.push((format!("{top}/{relative}"), data.to_vec(), 0o644));
+        }
+        let file = tempfile::Builder::new()
+            .suffix(".tar.gz")
+            .tempfile()
+            .unwrap();
+        let encoder =
+            flate2::write::GzEncoder::new(file.reopen().unwrap(), flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        for (path, data, mode) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            builder.append_data(&mut header, &path, &data[..]).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+        file
+    }
+
+    fn archive(version: &str, extra: &[(&str, &[u8])]) -> tempfile::NamedTempFile {
+        archive_with_id(APP_ID, version, extra)
     }
 
     #[test]
     fn portable_identity_is_required_and_managed_marker_overrides_it() {
         let (_directory, executable, resources) = portable_fixture();
-        assert!(
-            portable_root(&executable).is_err(),
-            "a writable executable alone is not portable"
-        );
-        std::fs::write(
-            resources.join("app.json"),
-            serde_json::to_vec(&serde_json::json!({"id": APP_ID})).unwrap(),
-        )
-        .unwrap();
+        write_metadata(&resources, APP_ID, "99.0.0");
         assert!(portable_root(&executable).is_ok());
         std::fs::write(resources.join(MANAGED), "pacman\n").unwrap();
+        assert!(portable_root(&executable).is_err());
         assert!(
-            portable_root(&executable).is_err(),
-            "package marker overrides portable identity"
+            portable_root(&executable)
+                .unwrap_err()
+                .downcast_ref::<UpdateBlock>()
+                == Some(&UpdateBlock::Managed)
         );
+    }
+
+    #[test]
+    fn non_app_bundle_home_directory_is_rejected_on_macos() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("not-a-bundle");
+        let resources = root.join(package_resources());
+        let executable = root.join(package_executable());
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&resources).unwrap();
+        write_metadata(&resources, APP_ID, "1.0.0");
+        std::fs::write(&executable, b"fixture").unwrap();
+        assert!(portable_root(&executable).is_err());
     }
 
     #[tokio::test]
@@ -445,56 +1033,171 @@ mod tests {
         assert!(check_manifest(&config, &serde_json::to_vec(&manifest).unwrap()).is_err());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn portable_archive_replaces_only_its_own_directory_and_keeps_executable_mode() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn update_replaces_owned_files_and_preserves_unrelated_files() {
         let (_directory, executable, resources) = portable_fixture();
-        std::fs::write(
-            resources.join("app.json"),
-            serde_json::to_vec(&serde_json::json!({"id": APP_ID})).unwrap(),
-        )
-        .unwrap();
-        let archive_file = tempfile::Builder::new()
+        write_metadata(&resources, APP_ID, "1.0.0");
+        std::fs::write(resources.join("stale.txt"), "old resource").unwrap();
+
+        let root = portable_root(&executable).unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let other_binary = bin.join("other-tool");
+        std::fs::write(&other_binary, "keep me").unwrap();
+        let notes = root.join("rime-user-data").join("keep.yaml");
+        std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        std::fs::write(&notes, "untouched").unwrap();
+        let user_desktop = root.join("share/applications/other.desktop");
+        std::fs::create_dir_all(user_desktop.parent().unwrap()).unwrap();
+        std::fs::write(&user_desktop, "[Desktop Entry]\n").unwrap();
+
+        let archive = archive("99.0.0", &[]);
+        install_archive(&root, archive.path(), "99.0.0").unwrap();
+
+        assert_eq!(
+            std::fs::read(&executable).unwrap(),
+            b"replacement executable"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::metadata(&executable).unwrap().permissions().mode() & 0o777
+            },
+            0o755
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(resources.join("app.json")).unwrap()
+            )
+            .unwrap()["version"],
+            "99.0.0"
+        );
+        assert!(!resources.join("stale.txt").exists());
+        assert_eq!(std::fs::read_to_string(&other_binary).unwrap(), "keep me");
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "untouched");
+        assert_eq!(
+            std::fs::read_to_string(&user_desktop).unwrap(),
+            "[Desktop Entry]\n"
+        );
+        assert_eq!(portable_root(&executable).unwrap(), root);
+    }
+
+    #[test]
+    fn update_rejects_packages_with_unowned_paths_and_changes_nothing() {
+        let (_directory, executable, resources) = portable_fixture();
+        write_metadata(&resources, APP_ID, "1.0.0");
+        let root = portable_root(&executable).unwrap();
+        let archive = archive("99.0.0", &[("bin/other-tool", b"unexpected")]);
+        assert!(install_archive(&root, archive.path(), "99.0.0").is_err());
+        assert_eq!(std::fs::read(&executable).unwrap(), b"fixture");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(resources.join("app.json")).unwrap()
+            )
+            .unwrap()["version"],
+            "1.0.0"
+        );
+    }
+
+    #[test]
+    fn update_rejects_wrong_identity_or_version_and_changes_nothing() {
+        let (_directory, executable, resources) = portable_fixture();
+        write_metadata(&resources, APP_ID, "1.0.0");
+        let root = portable_root(&executable).unwrap();
+        for archive in [
+            archive("98.0.0", &[]),
+            archive_with_id("other.app", "99.0.0", &[]),
+        ] {
+            assert!(install_archive(&root, archive.path(), "99.0.0").is_err());
+        }
+        assert_eq!(std::fs::read(&executable).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn update_rejects_symbolic_links_in_the_archive() {
+        let (_directory, executable, resources) = portable_fixture();
+        write_metadata(&resources, APP_ID, "1.0.0");
+        let root = portable_root(&executable).unwrap();
+        let file = tempfile::Builder::new()
             .suffix(".tar.gz")
             .tempfile()
             .unwrap();
-        let encoder = flate2::write::GzEncoder::new(
-            archive_file.reopen().unwrap(),
-            flate2::Compression::default(),
-        );
-        let mut archive = tar::Builder::new(encoder);
-        let payload = b"replacement executable";
-        let mut header = tar::Header::new_gnu();
-        header.set_size(payload.len() as u64);
-        header.set_mode(0o755);
-        header.set_cksum();
-        archive
-            .append_data(&mut header, "snout-v99/bin/snout-desktop", &payload[..])
+        let encoder =
+            flate2::write::GzEncoder::new(file.reopen().unwrap(), flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        builder
+            .append_link(&mut link, "snout-v99/nsh/link", "/etc/passwd")
             .unwrap();
-        let metadata =
-            serde_json::to_vec(&serde_json::json!({"id": APP_ID, "version": "99.0.0"})).unwrap();
-        header.set_size(metadata.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        archive
-            .append_data(&mut header, "snout-v99/nsh/app.json", &metadata[..])
-            .unwrap();
-        archive.into_inner().unwrap().finish().unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+        assert!(install_archive(&root, file.path(), "99.0.0").is_err());
+        assert_eq!(std::fs::read(&executable).unwrap(), b"fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_refuses_to_follow_symbolic_links_in_the_installation_root() {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let (_directory, executable, resources) = portable_fixture();
+        write_metadata(&resources, APP_ID, "1.0.0");
         let root = portable_root(&executable).unwrap();
-        let sibling = root.parent().unwrap().join("rime-user-data");
-        std::fs::write(&sibling, "untouched").unwrap();
-        installation(&executable)
-            .unwrap()
-            .install(archive_file.path())
-            .unwrap();
-        assert_eq!(std::fs::read(&executable).unwrap(), payload);
+        let outside = root.parent().unwrap().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = outside.join("bin");
+        std::fs::rename(root.join("bin"), &target).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("bin")).unwrap();
+        let archive = archive("99.0.0", &[]);
+        assert!(install_archive(&root, archive.path(), "99.0.0").is_err());
         assert_eq!(
-            std::fs::metadata(&executable).unwrap().permissions().mode() & 0o777,
-            0o755
+            std::fs::read(outside.join(package_executable())).unwrap(),
+            b"fixture"
         );
-        assert_eq!(std::fs::read_to_string(sibling).unwrap(), "untouched");
-        assert_eq!(portable_root(&executable).unwrap(), root);
+    }
+
+    #[test]
+    fn failed_swap_rolls_back_previous_files() {
+        let (_directory, executable, resources) = portable_fixture();
+        write_metadata(&resources, APP_ID, "1.0.0");
+        let root = portable_root(&executable).unwrap();
+        let blocker = root.join("share");
+        std::fs::write(&blocker, "not a directory").unwrap();
+        let archive = archive("99.0.0", &[]);
+        assert!(install_archive(&root, archive.path(), "99.0.0").is_err());
+        assert_eq!(std::fs::read(&executable).unwrap(), b"fixture");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(resources.join("app.json")).unwrap()
+            )
+            .unwrap()["version"],
+            "1.0.0"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&blocker).unwrap(),
+            "not a directory"
+        );
+    }
+
+    #[test]
+    fn stale_staging_directories_of_exited_processes_are_removed() {
+        let (_directory, executable, resources) = portable_fixture();
+        write_metadata(&resources, APP_ID, "1.0.0");
+        let root = portable_root(&executable).unwrap();
+        let parent = root.parent().unwrap();
+        let own = parent.join(format!("{STAGING_PREFIX}{}-x", std::process::id()));
+        let unrelated = parent.join(format!("{STAGING_PREFIX}4294967294-x"));
+        let stale = parent.join(format!("{STAGING_PREFIX}4294967295-x"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join(STAGING_MARKER), STAGING_MARKER_CONTENT).unwrap();
+        std::fs::create_dir_all(&unrelated).unwrap();
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join(STAGING_MARKER), STAGING_MARKER_CONTENT).unwrap();
+        remove_stale_staging(&root);
+        assert!(own.exists());
+        assert!(unrelated.exists());
+        assert!(!stale.exists());
     }
 }

@@ -7,6 +7,9 @@ and available versions in one list with horizontal rules. Keep navigation fixed,
 scroll only the page, and keep unsaved actions visible outside the scroll area.
 Use the same section headings and field rhythm for schemes, appearance, settings
 and activity. Wrap actions before truncating a scheme name or path.
+Use semantic alerts for an available desktop update, unreadable installation
+details and operation errors. Use the shared empty state when Activity has no
+records. Pair every status color with text and an SVG icon.
 
 ## Tokens and controls
 
@@ -31,7 +34,13 @@ gradients, emoji icons or animated data.
 - Settings and schemes: Longbridge switches show the new value on activation.
   Keep draft actions anchored as values change.
 - Overview and activity: update text changes immediately. Only an active check
-  needs a busy indicator. Keep progress tied to worker events.
+  needs a busy indicator. Status icons and labels update immediately; the spinner
+  rotates only for real waiting and follows reduced motion. Keep progress tied to
+  worker events.
+- Alerts and the Activity empty state reveal with the existing 140ms opacity
+  transition. Status updates never reset the current scroll position. Alert icons,
+  disclosure chevrons, selection checks and step marks are SVG icons from the
+  Longbridge family, never text glyphs.
 - Appearance: change the candidate preview immediately without moving focus.
 - Confirmation: use the existing 140ms opacity reveal, no translation or zoom.
   Honor NSH reduced motion and retain static focus and selection cues.
