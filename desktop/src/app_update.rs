@@ -476,12 +476,16 @@ fn replace_owned(root: &Path, package: &Path, backup: &Path) -> Result<()> {
         .map(PathBuf::from)
         .collect();
     entries.sort();
+    replace_paths(root, package, backup, &entries)
+}
+
+fn replace_paths(root: &Path, package: &Path, backup: &Path, entries: &[PathBuf]) -> Result<()> {
     let mut applied: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let result = (|| -> Result<()> {
-        for (index, relative) in entries.into_iter().enumerate() {
-            ensure_no_symlink_ancestors(root, &relative)?;
-            let source = package.join(&relative);
-            let destination = root.join(&relative);
+        for (index, relative) in entries.iter().enumerate() {
+            ensure_no_symlink_ancestors(root, relative)?;
+            let source = package.join(relative);
+            let destination = root.join(relative);
             let old_exists = destination.symlink_metadata().is_ok();
             let new_exists = source.symlink_metadata().is_ok();
             if !old_exists && !new_exists {
@@ -1161,16 +1165,25 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn failed_swap_rolls_back_previous_files() {
         let (_directory, executable, resources) = portable_fixture();
         write_metadata(&resources, APP_ID, "1.0.0");
         let root = portable_root(&executable).unwrap();
-        let blocker = root.join("share");
+        let (_package_directory, _package_binary, package_resources) = portable_fixture();
+        write_metadata(&package_resources, APP_ID, "99.0.0");
+        let package = package_resources.parent().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let blocker = root.join("zz");
         std::fs::write(&blocker, "not a directory").unwrap();
-        let archive = archive("99.0.0", &[]);
-        assert!(install_archive(&root, archive.path(), "99.0.0").is_err());
+        std::fs::create_dir(package.join("zz")).unwrap();
+        std::fs::write(package.join("zz/blocked"), "replacement").unwrap();
+        let entries = [
+            PathBuf::from("nsh"),
+            PathBuf::from(package_executable()),
+            PathBuf::from("zz/blocked"),
+        ];
+        assert!(replace_paths(&root, package, backup.path(), &entries).is_err());
         assert_eq!(std::fs::read(&executable).unwrap(), b"fixture");
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(
