@@ -18,6 +18,7 @@ pub struct Client {
     use_mirror: bool,
     pub(crate) lang: Lang,
     has_proxy: bool,
+    release_attempts: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +82,14 @@ impl Client {
         Self::new_internal(config, true)
     }
 
+    /// A read-only refresh tries each source once. Installers still use backoff.
+    pub(crate) fn for_status(config: &Config) -> Result<Self> {
+        Ok(Self {
+            release_attempts: 1,
+            ..Self::new(config)?
+        })
+    }
+
     pub fn new_download_client(config: &Config) -> Result<Self> {
         Self::new_internal(config, false)
     }
@@ -115,6 +124,7 @@ impl Client {
             use_mirror: config.use_mirror,
             lang: Lang::from_str(&config.language),
             has_proxy: proxy_url.is_some(),
+            release_attempts: 3,
         })
     }
 

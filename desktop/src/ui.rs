@@ -1,5 +1,5 @@
 use crate::controller::{
-    self, AppearanceTask, Command, Controller, Paths, Snapshot, Status, ThemeTask,
+    self, AppearanceTask, Check, Command, Controller, Paths, Snapshot, Status, ThemeTask,
 };
 use crate::theme::{
     accent, canvas, danger, ink, line, muted, on_accent, selection, sidebar_surface, surface,
@@ -188,12 +188,15 @@ impl Ui {
             ));
             return;
         }
+        let background = matches!(command, Command::CheckUpdates | Command::CheckAppUpdate);
         let result = self
             .controller
             .with(|controller| controller.submit(command));
         match result {
             Ok(()) => {
-                self.error.set(None);
+                if !background {
+                    self.error.set(None);
+                }
                 self.state.set(
                     self.controller
                         .with(|controller| controller.snapshot.clone()),
@@ -424,7 +427,7 @@ fn reveal() -> Motion {
     )
 }
 
-fn section(ui: Ui, en: &'static str, zh: &'static str) -> View {
+fn panel() -> View {
     view()
         .gap_4()
         .p_5()
@@ -432,11 +435,14 @@ fn section(ui: Ui, en: &'static str, zh: &'static str) -> View {
         .bg(surface)
         .border_1()
         .border_color(line)
-        .child(
-            text(move || ui.tr(en, zh))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(16.0)),
-        )
+}
+
+fn section(ui: Ui, en: &'static str, zh: &'static str) -> View {
+    panel().child(
+        text(move || ui.tr(en, zh))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(16.0)),
+    )
 }
 
 fn action(
@@ -696,8 +702,6 @@ fn workbench(props: AppProps) -> AnyElement {
         Err(error) => return view().p_6().child(text(error.to_string())).into_element(),
     };
     let ui = new_ui(controller);
-    let app_check_started = signal(false);
-    let component_check_started = signal(false);
     ui.commit_ref
         .on_focus_in(move || ui.commit_focused.set(true));
     ui.commit_ref
@@ -718,35 +722,21 @@ fn workbench(props: AppProps) -> AnyElement {
             nsh_core::element::desktop::main_window().close();
             return;
         }
-        if live
-            && !component_check_started.get()
-            && !ui.locked()
-            && !ui.dirty.get()
-            && ui.state.with(|state| state.countdown.is_none())
-        {
-            component_check_started.set(true);
-            ui.send(Command::CheckUpdates);
-        }
-        if !app_check_started.get()
-            && !ui.locked()
-            && !ui.dirty.get()
-            && ui
+        if live && !ui.locked() && !ui.dirty.get() && ui.state.with(|s| s.countdown.is_none()) {
+            if ui.state.with(|s| matches!(s.components, Check::Idle)) {
+                ui.send(Command::CheckUpdates);
+            }
+            if ui
                 .state
-                .with(|state| state.app_update.disabled.is_none() && state.countdown.is_none())
-        {
-            app_check_started.set(true);
-            ui.send(Command::CheckAppUpdate);
+                .with(|s| s.app_update.disabled.is_none() && matches!(s.app_check, Check::Idle))
+            {
+                ui.send(Command::CheckAppUpdate);
+            }
         }
         if !ui.controller.with(Controller::poll) {
             return;
         }
         let next = ui.controller.with(|controller| controller.snapshot.clone());
-        if ui
-            .state
-            .with(|previous| previous.remote_status.is_some() && next.remote_status.is_none())
-        {
-            component_check_started.set(false);
-        }
         if next.revision != ui.state.with(|state| state.revision) {
             if ui.saving_exclusion.get() && !next.busy {
                 if next.status == Status::Success {
@@ -809,7 +799,6 @@ fn workbench(props: AppProps) -> AnyElement {
             }
         }
     });
-    cleanup(move || ui.controller.with(Controller::request_shutdown));
     for (shortcut, page) in [
         ("mod+1", Page::Overview),
         ("mod+2", Page::Schemes),
@@ -1065,17 +1054,7 @@ fn header(ui: Ui) -> AnyElement {
         )
         .child(when(
             move || ui.page.get() == Page::Overview,
-            move || {
-                action_enabled(
-                    ui,
-                    "check-updates",
-                    "Check for updates",
-                    "检查更新",
-                    ButtonStyle::Secondary,
-                    move || !ui.dirty.get(),
-                    move || ui.send(Command::CheckUpdates),
-                )
-            },
+            move || update_experience::check_button(ui),
         ))
         .into_element()
 }
@@ -1340,10 +1319,14 @@ fn confirmation(ui: Ui) -> AnyElement {
                             Some(Pending::AppUpdate) => ui.tr("Download and verify the desktop update, replace this portable app, then restart. Your Rime data and settings are not changed.", "下载并校验程序更新，替换当前便携版并重启。不会更改 Rime 数据和设置。").into(),
                             Some(Pending::Update(action)) => format!(
                                 "{} · {}\n{}",
-                                action.command(),
-                                config
-                                    .schema
-                                    .display_name_lang(Lang::from_str(&config.language)),
+                                match action {
+                                    UpdateAction::All => ui.tr("Install or update all components", "安装或更新全部组件"),
+                                    UpdateAction::Scheme => ui.tr("Install or update the scheme", "安装或更新方案"),
+                                    UpdateAction::Dict => ui.tr("Install or update the dictionary", "安装或更新词库"),
+                                    UpdateAction::Model => ui.tr("Install or update the language model", "安装或更新语言模型"),
+                                    UpdateAction::RimeSetup => ui.tr("Set up Rime", "配置 Rime"),
+                                },
+                                ui.scheme_name(config.schema),
                                 ui.state.with(|state| state
                                     .paths
                                     .as_ref()
@@ -1508,15 +1491,15 @@ fn overview(ui: Ui) -> AnyElement {
                             .font_weight(FontWeight::SEMIBOLD),
                         ),
                 )
-                .child(action_enabled(
+                .child(action(
                     ui,
-                    "update-all",
-                    "Update all…",
-                    "更新全部…",
-                    ButtonStyle::Primary,
-                    move || !ui.dirty.get() && !update_experience::all_current(ui),
-                    move || ui.request(Pending::Update(UpdateAction::All)),
-                )),
+                    "switch-scheme",
+                    "Switch scheme",
+                    "切换方案",
+                    ButtonStyle::Secondary,
+                    move || ui.navigate(Page::Schemes),
+                ))
+                .child(update_experience::update_all_button(ui)),
         )
         .child(when(
             move || ui.state.with(|state| state.countdown.is_some()),
@@ -1545,31 +1528,45 @@ fn overview(ui: Ui) -> AnyElement {
         ))
         .child(update_experience::component_cards(ui))
         .child(
-            section(ui, "Engine & Rime setup", "输入引擎与 Rime 设置")
+            panel()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
                 .child(
-                    text(move || {
-                        let engines = ui.state.with(|state| state.engines.clone());
-                        if engines.is_empty() {
-                            ui.tr("No engine detected", "尚未检测到输入引擎").into()
-                        } else {
-                            engines.join(" · ")
-                        }
-                    })
-                    .text_size(px(14.0)),
+                    view()
+                        .flex_1()
+                        .min_w(px(240.0))
+                        .gap_2()
+                        .child(
+                            text(move || ui.tr("Engine & Rime setup", "输入引擎与 Rime 设置"))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(16.0)),
+                        )
+                        .child(
+                            text(move || {
+                                let engines = ui.state.with(|state| state.engines.clone());
+                                if engines.is_empty() {
+                                    ui.tr(
+                                        "No engine detected. Setup won't install packages.",
+                                        "未检测到输入引擎。配置 Rime 不会安装软件包。",
+                                    )
+                                    .into()
+                                } else {
+                                    engines.join(" · ")
+                                }
+                            })
+                            .text_size(px(14.0))
+                            .text_color(muted),
+                        ),
                 )
-                .child(caption(
-                    ui,
-                    "Check Rime integration without changing your automatic setup preference.",
-                    "检查 Rime 集成，不改变自动集成偏好，也不会安装软件包。",
-                ))
-                .child(view().flex_row().flex_wrap().gap_3().child(action(
+                .child(action(
                     ui,
                     "setup-rime",
                     "Set up Rime…",
                     "配置 Rime…",
                     ButtonStyle::Secondary,
                     move || ui.request(Pending::Update(UpdateAction::RimeSetup)),
-                ))),
+                )),
         )
         .child(
             nsh_longbridge::button()
@@ -2434,6 +2431,15 @@ fn update_settings(ui: Ui) -> AnyElement {
                 ui.state.with(|state| {
                     if let Some(reason) = &state.app_update.disabled {
                         ui.message(reason.key())
+                    } else if state.app_check.running() {
+                        ui.tr("Checking for app updates…", "正在检查程序更新…")
+                            .into()
+                    } else if matches!(state.app_check, Check::Failed) {
+                        ui.tr(
+                            "Check failed. Check your network and try again.",
+                            "检查失败。请检查网络后重试。",
+                        )
+                        .into()
                     } else if let Some(update) = &state.app_update.available {
                         format!("{} {}", ui.tr("Available:", "可用版本："), update.version)
                     } else if state.app_update.checked {
@@ -2460,7 +2466,9 @@ fn update_settings(ui: Ui) -> AnyElement {
             move || {
                 !ui.locked()
                     && !ui.dirty.get()
-                    && ui.state.with(|state| state.app_update.disabled.is_none())
+                    && ui.state.with(|state| {
+                        state.app_update.disabled.is_none() && !state.app_check.running()
+                    })
             },
             move || ui.send(Command::CheckAppUpdate),
         ))

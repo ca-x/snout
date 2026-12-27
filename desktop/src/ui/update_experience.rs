@@ -9,7 +9,10 @@ fn lang(ui: Ui) -> Lang {
 fn status(ui: Ui, index: usize) -> ComponentStatus {
     ui.state.with(|state| {
         if let Some(remote) = &state.remote_status {
-            return [&remote.scheme, &remote.dict, &remote.model][index].clone();
+            let row = [&remote.scheme, &remote.dict, &remote.model][index];
+            if row.state != ComponentState::Unchecked {
+                return row.clone();
+            }
         }
         let schema = state
             .config
@@ -37,16 +40,6 @@ fn status_color(state: ComponentState) -> AdaptiveColor {
     }
 }
 
-fn component_icon(state: ComponentState) -> IconName {
-    match state {
-        ComponentState::Latest => IconName::CircleCheck,
-        ComponentState::UpdateAvailable | ComponentState::NotInstalled => IconName::Download,
-        ComponentState::CheckFailed => IconName::TriangleAlert,
-        ComponentState::Unsupported => IconName::Minus,
-        ComponentState::Unchecked => IconName::Info,
-    }
-}
-
 fn loading_dot() -> AnyElement {
     let pulse = motion().entering(
         MotionSpec::new(KeyframeTiming::new(900.0).infinite())
@@ -63,7 +56,7 @@ fn loading_dot() -> AnyElement {
         .into_element()
 }
 
-pub(super) fn all_current(ui: Ui) -> bool {
+fn all_current(ui: Ui) -> bool {
     (0..3).all(|index| {
         matches!(
             status(ui, index).state,
@@ -72,210 +65,299 @@ pub(super) fn all_current(ui: Ui) -> bool {
     })
 }
 
+pub(super) fn update_all_button(ui: Ui) -> AnyElement {
+    styled_action(ui, ButtonStyle::Primary, move || {
+        !ui.dirty.get() && !all_current(ui)
+    })
+    .test_id("update-all")
+    .on_press(move |_: &_| ui.request(Pending::Update(UpdateAction::All)))
+    .child(
+        text(move || {
+            if (0..3).all(|i| {
+                let row = status(ui, i);
+                row.state != ComponentState::Unchecked && row.installed_version.is_none()
+            }) {
+                ui.tr("Install all…", "安装全部…")
+            } else {
+                ui.tr("Update all…", "更新全部…")
+            }
+        })
+        .text_size(px(14.0))
+        .font_weight(FontWeight::MEDIUM),
+    )
+    .into_element()
+}
+
+fn checking(ui: Ui) -> bool {
+    ui.state.with(|s| s.components.running())
+}
+
+fn failures(ui: Ui) -> usize {
+    (0..3)
+        .filter(|&i| status(ui, i).state == ComponentState::CheckFailed)
+        .count()
+}
+
+pub(super) fn check_button(ui: Ui) -> AnyElement {
+    styled_action(ui, ButtonStyle::Secondary, move || {
+        checking(ui) || !ui.dirty.get()
+    })
+    .test_id("check-updates")
+    .on_press(move |_: &_| {
+        if checking(ui) {
+            ui.controller.with(|controller| {
+                controller.stop_check();
+                ui.state.set(controller.snapshot.clone());
+            });
+        } else {
+            ui.send(Command::CheckUpdates);
+        }
+    })
+    .child(
+        text(move || {
+            if checking(ui) {
+                ui.tr("Stop check", "停止检查")
+            } else if failures(ui) > 0 {
+                ui.tr("Retry check", "重新检查")
+            } else {
+                ui.tr("Check for updates", "检查更新")
+            }
+        })
+        .text_size(px(14.0))
+        .font_weight(FontWeight::MEDIUM),
+    )
+    .into_element()
+}
+
+fn summary(ui: Ui) -> String {
+    let rows = [0, 1, 2].map(|i| status(ui, i));
+    let count = |state| rows.iter().filter(|s| s.state == state).count();
+    let total = rows.len() - count(ComponentState::Unsupported);
+    let done = total - count(ComponentState::Unchecked);
+    let failed = count(ComponentState::CheckFailed);
+    if checking(ui) {
+        format!("{} {done}/{total}", ui.tr("Checking", "已检查"))
+    } else if ui.state.with(|s| matches!(s.components, Check::Stopped)) {
+        format!(
+            "{} {done}/{total}",
+            ui.tr("Stopped · Checked", "已停止 · 已检查")
+        )
+    } else if failed > 0 {
+        match lang(ui) {
+            Lang::Zh => format!("{failed} 项检查失败，请检查网络后重试"),
+            _ => format!("Checks failed: {failed}. Retry or review settings."),
+        }
+    } else if done < total {
+        ui.tr(
+            "Check for updates to compare versions",
+            "检查更新以对比版本",
+        )
+        .into()
+    } else if count(ComponentState::NotInstalled) == total {
+        ui.tr("Ready to install", "可安装所选方案").into()
+    } else if all_current(ui) {
+        ui.tr("Everything is up to date", "所有组件均已是最新")
+            .into()
+    } else {
+        format!(
+            "{} {} · {} {}",
+            ui.tr("Need attention:", "待处理："),
+            rows.iter().filter(|s| s.actionable()).count(),
+            ui.tr("Up to date:", "已是最新："),
+            count(ComponentState::Latest)
+        )
+    }
+}
+
 pub(super) fn component_cards(ui: Ui) -> AnyElement {
-    section(ui, "Components", "组件状态")
-        .gap_2()
+    panel()
         .test_id("component-cards")
+        .gap_2()
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
-                .gap_2()
+                .gap_3()
+                .min_h(px(32.0))
+                .child(
+                    text(move || ui.tr("Components", "组件状态"))
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
                 .child(when(
-                    move || ui.state.with(|state| state.checking_updates),
-                    loading_dot,
+                    move || checking(ui),
+                    move || {
+                        nsh_ui::spinner()
+                            .size(nsh_ui::Size::Sm)
+                            .accessibility_label(move || {
+                                Some(
+                                    ui.tr("Checking component versions", "正在检查组件版本")
+                                        .into(),
+                                )
+                            })
+                    },
                 ))
                 .child(
-                    text(move || {
-                        if ui.state.with(|state| state.checking_updates) {
-                            return ui
-                                .tr("Checking component versions…", "正在检查组件版本…")
-                                .to_string();
-                        }
-                        let statuses: Vec<_> = (0..3).map(|index| status(ui, index)).collect();
-                        let needed = statuses.iter().filter(|status| status.actionable()).count();
-                        let current = statuses
-                            .iter()
-                            .filter(|status| status.state == ComponentState::Latest)
-                            .count();
-                        if all_current(ui) {
-                            ui.tr("Everything is up to date", "所有组件均已是最新")
-                                .into()
-                        } else if needed > 0 {
-                            format!(
-                                "{} {needed} · {} {current}",
-                                ui.tr("Need attention:", "待处理："),
-                                ui.tr("Up to date:", "已是最新：")
-                            )
-                        } else {
-                            ui.tr(
-                                "Check versions to see what needs updating",
-                                "检查版本后即可了解哪些组件需要更新",
-                            )
-                            .into()
-                        }
-                    })
-                    .test_id("component-status-summary")
-                    .text_size(px(14.0))
-                    .text_color(muted),
-                ),
+                    text(move || summary(ui))
+                        .test_id("component-status-summary")
+                        .flex_1()
+                        .min_w(px(150.0))
+                        .text_color(move || {
+                            if failures(ui) > 0 {
+                                crate::theme::warning()
+                            } else {
+                                muted()
+                            }
+                        })
+                        .text_size(px(14.0)),
+                )
+                .child(when(
+                    move || failures(ui) > 0,
+                    move || {
+                        action(
+                            ui,
+                            "check-network",
+                            "Network settings",
+                            "网络设置",
+                            ButtonStyle::Secondary,
+                            move || {
+                                ui.settings_tab.set("network".into());
+                                ui.navigate(Page::Settings);
+                            },
+                        )
+                    },
+                )),
         )
-        .children(
-            [
-                (0, "scheme", "Scheme", "方案", UpdateAction::Scheme),
-                (1, "dict", "Dictionary", "词库", UpdateAction::Dict),
-                (
-                    2,
-                    "model",
-                    "Language model",
-                    "语言模型",
-                    UpdateAction::Model,
-                ),
-            ]
-            .into_iter()
-            .map(move |(index, id, en, zh, action)| {
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .pt_3()
-                    .pb_1()
-                    .border_t_1()
-                    .border_color(line)
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w(px(180.0))
-                            .gap_2()
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        text(move || ui.tr(en, zh))
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                icon()
-                                                    .name(move || {
-                                                        let current = status(ui, index);
-                                                        if ui
-                                                            .state
-                                                            .with(|state| state.checking_updates)
-                                                            && current.state
-                                                                != ComponentState::Unsupported
-                                                        {
-                                                            IconName::LoaderCircle
-                                                        } else {
-                                                            component_icon(current.state)
-                                                        }
-                                                    })
-                                                    .size(nsh_longbridge::Size::Sm)
-                                                    .spin(move || {
-                                                        ui.state
-                                                            .with(|state| state.checking_updates)
-                                                            && status(ui, index).state
-                                                                != ComponentState::Unsupported
-                                                    })
-                                                    .text_color(move || {
-                                                        status_color(status(ui, index).state)
-                                                    }),
-                                            )
-                                            .child(
-                                                text(move || {
-                                                    if ui.state.with(|state| state.checking_updates)
-                                                        && status(ui, index).state
-                                                            != ComponentState::Unsupported
-                                                    {
-                                                        ui.tr("Checking…", "正在检查…").to_string()
-                                                    } else {
-                                                        status(ui, index)
-                                                            .label(lang(ui))
-                                                            .to_string()
-                                                    }
-                                                })
-                                                .test_id(&format!("status-{id}"))
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || {
-                                                    status_color(status(ui, index).state)
-                                                }),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                text(move || {
-                                    let status = status(ui, index);
-                                    if status.state == ComponentState::Unsupported {
-                                        return ui
-                                            .tr(
-                                                "Included in the scheme, or not applicable",
-                                                "已随方案提供，或不适用",
-                                            )
-                                            .to_string();
-                                    }
-                                    let installed = match status.installed_version.as_deref() {
-                                        None => ui.tr("Not installed", "未安装").to_owned(),
-                                        Some("") => {
-                                            ui.tr("Version unavailable", "无法读取版本").to_owned()
-                                        }
-                                        Some(version) => {
-                                            format!("{} {version}", ui.tr("Installed", "已安装"))
-                                        }
-                                    };
-                                    format!(
-                                        "{installed}  ·  {} {}",
-                                        ui.tr("Latest", "最新"),
-                                        status
-                                            .latest_version
-                                            .as_deref()
-                                            .filter(|version| !version.is_empty())
-                                            .unwrap_or("—")
-                                    )
-                                })
-                                .text_size(px(12.0))
-                                .text_color(muted),
-                            ),
-                    )
-                    .child(when(
-                        move || status(ui, index).state != ComponentState::Unsupported,
-                        move || {
-                            styled_action(ui, ButtonStyle::Quiet, move || {
-                                !ui.dirty.get() && status(ui, index).state != ComponentState::Latest
-                            })
-                            .test_id(&format!("update-{id}"))
-                            .on_press(move |_: &_| {
-                                if status(ui, index).state == ComponentState::CheckFailed {
-                                    ui.send(Command::CheckUpdates);
+        .child(component_row(
+            ui,
+            0,
+            "scheme",
+            "Scheme",
+            "方案",
+            UpdateAction::Scheme,
+        ))
+        .child(component_row(
+            ui,
+            1,
+            "dict",
+            "Dictionary",
+            "词库",
+            UpdateAction::Dict,
+        ))
+        .child(component_row(
+            ui,
+            2,
+            "model",
+            "Language model",
+            "语言模型",
+            UpdateAction::Model,
+        ))
+        .into_element()
+}
+
+fn versions(ui: Ui, current: ComponentStatus) -> String {
+    if current.state == ComponentState::Unsupported {
+        return ui
+            .tr("Included or not applicable", "已随方案提供，或不适用")
+            .into();
+    }
+    let local = match current.installed_version.as_deref() {
+        None => ui.tr("Not installed", "未安装").into(),
+        Some("") => ui.tr("Version unavailable", "无法读取版本").into(),
+        Some(version) => format!("{} {version}", ui.tr("Installed", "已安装")),
+    };
+    match current.latest_version.filter(|v| !v.is_empty()) {
+        Some(latest) if current.state == ComponentState::NotInstalled => {
+            format!("{} {latest}", ui.tr("Latest", "最新"))
+        }
+        Some(latest) if current.state != ComponentState::Latest => {
+            format!("{local}  ·  {} {latest}", ui.tr("Latest", "最新"))
+        }
+        _ => local,
+    }
+}
+
+fn component_row(
+    ui: Ui,
+    index: usize,
+    id: &'static str,
+    en: &'static str,
+    zh: &'static str,
+    action: UpdateAction,
+) -> AnyElement {
+    use nsh_icon_lucide::{icon as glyph, Lucide};
+    let symbol = [Lucide::Keyboard, Lucide::BookOpen, Lucide::Languages][index];
+    let pending = move || checking(ui) && status(ui, index).state == ComponentState::Unchecked;
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .pt_3()
+        .pb_1()
+        .border_t_1()
+        .border_color(line)
+        .child(view().text_color(muted).child(glyph(symbol)))
+        .child(
+            view()
+                .flex_1()
+                .gap_1()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            text(move || ui.tr(en, zh))
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            text(move || {
+                                if pending() {
+                                    ui.tr("Checking…", "检查中…")
+                                } else if status(ui, index).state == ComponentState::CheckFailed {
+                                    ui.tr("Check failed", "检查失败")
                                 } else {
-                                    ui.request(Pending::Update(action));
+                                    status(ui, index).label(lang(ui))
                                 }
                             })
-                            .child(
-                                text(move || match status(ui, index).state {
-                                    ComponentState::Latest => ui.tr("Up to date", "已是最新"),
-                                    ComponentState::CheckFailed => ui.tr("Retry check", "重新检查"),
-                                    ComponentState::NotInstalled => ui.tr("Install…", "安装…"),
-                                    _ => ui.tr("Update…", "更新…"),
-                                })
-                                .text_size(px(14.0))
-                                .text_color(accent),
-                            )
-                        },
-                    ))
-                    .into_element()
-            })
-            .collect::<Vec<_>>(),
+                            .test_id(&format!("status-{id}"))
+                            .text_size(px(13.0))
+                            .text_color(move || status_color(status(ui, index).state)),
+                        ),
+                )
+                .child(
+                    text(move || versions(ui, status(ui, index)))
+                        .text_size(px(13.0))
+                        .text_color(muted),
+                ),
         )
+        .child(when(
+            move || {
+                !pending()
+                    && !matches!(
+                        status(ui, index).state,
+                        ComponentState::Unsupported | ComponentState::CheckFailed
+                    )
+            },
+            move || {
+                styled_action(ui, ButtonStyle::Quiet, move || {
+                    !ui.dirty.get() && status(ui, index).state != ComponentState::Latest
+                })
+                .test_id(&format!("update-{id}"))
+                .on_press(move |_: &_| ui.request(Pending::Update(action)))
+                .child(
+                    text(move || match status(ui, index).state {
+                        ComponentState::NotInstalled => ui.tr("Install…", "安装…"),
+                        _ => ui.tr("Update…", "更新…"),
+                    })
+                    .text_size(px(14.0))
+                    .text_color(accent),
+                )
+            },
+        ))
         .into_element()
 }
 
@@ -425,7 +507,12 @@ mod tests {
                 "Check",
                 "检查",
                 ButtonStyle::Quiet,
-                move || ui.state.update(|state| state.checking_updates = true),
+                move || {
+                    ui.state.update(|state| {
+                        state.components = Check::Running(Default::default());
+                        state.remote_status.as_mut().unwrap().scheme = ComponentStatus::default();
+                    })
+                },
             ))
     }
 
@@ -466,14 +553,17 @@ mod tests {
         })
         .unwrap();
         app.press("fixture-failed").unwrap();
-        app.wait_for("Check failed — retry").unwrap();
-        assert!(app.screen().enabled("update-scheme").unwrap());
+        app.wait_for("Check failed").unwrap();
+        assert!(app.screen().enabled("check-network").unwrap());
+        assert!(!app.screen().matches("update-scheme").unwrap());
         app.wait_for("Cancelled").unwrap();
         app.press("fixture-zh").unwrap();
-        app.wait_for("检查失败，请重试").unwrap();
+        app.wait_for("1 项检查失败，请检查网络后重试").unwrap();
         app.wait_for("已取消").unwrap();
         app.press("fixture-checking").unwrap();
-        app.wait_for("正在检查组件版本…").unwrap();
+        app.wait_for("已检查 1/2").unwrap();
+        assert!(app.screen().enabled("update-dict").unwrap());
+        assert!(!app.screen().matches("check-network").unwrap());
         assert!(!directory.path().join("rime").exists());
     }
 

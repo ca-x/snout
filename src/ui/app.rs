@@ -2,9 +2,9 @@ use crate::config::{self, Manager};
 use crate::i18n::{L10n, Lang};
 use crate::types::Schema;
 use crate::ui::config_logic::{
-    build_config_status_snapshot, config_actions, effective_user_data_policy_label,
-    next_language_value, next_proxy_type_value, next_tui_theme_mode, next_user_data_policy,
-    update_detail_text, update_notice_text, ConfigAction, ConfigStatusSnapshot,
+    config_actions, effective_user_data_policy_label, next_language_value, next_proxy_type_value,
+    next_tui_theme_mode, next_user_data_policy, stream_config_status, update_detail_text,
+    update_notice_text, ConfigAction, ConfigStatusSnapshot,
 };
 use crate::ui::style::{
     accent_text, color_accent, color_border, color_secondary, color_selection_bg, color_success,
@@ -453,9 +453,11 @@ async fn run_app(
             dirty = true;
         }
         for snapshot in config_snapshots {
+            app.config_status_loading = snapshot.pending();
             app.config_status = snapshot;
-            app.config_status_loading = false;
-            app.config_status_rx = None;
+            if !app.config_status_loading {
+                app.config_status_rx = None;
+            }
         }
 
         // 清除过期通知（清掉后需要重绘，否则气泡残留在屏幕上）
@@ -1492,6 +1494,7 @@ fn reload_config_from_disk(app: &mut App) {
 
 fn refresh_config_status(app: &mut App) {
     reload_config_from_disk(app);
+    app.config_status = ConfigStatusSnapshot::default();
     app.config_status_loading = true;
     let (tx, rx) = mpsc::channel();
     app.config_status_rx = Some(rx);
@@ -1500,7 +1503,10 @@ fn refresh_config_status(app: &mut App) {
     let rime_dir = std::path::PathBuf::from(&app.rime_dir);
     let manager = app.load_manager();
     tokio::spawn(async move {
-        let snapshot = build_config_status_snapshot(manager, schema, lang, rime_dir).await;
+        let snapshot = stream_config_status(manager, schema, lang, rime_dir, None, |snapshot| {
+            let _ = tx.send(snapshot.clone());
+        })
+        .await;
         let _ = tx.send(snapshot);
     });
 }
@@ -2304,7 +2310,8 @@ fn render_menu(f: &mut Frame, area: Rect, app: &App) {
             ("config.model_status_label", &app.config_status.model),
         ] {
             use crate::application::component_status::ComponentState;
-            let color = if app.config_status_loading {
+            let pending = app.config_status_loading && status.state == ComponentState::Unchecked;
+            let color = if pending {
                 color_secondary()
             } else {
                 match status.state {
@@ -2319,7 +2326,7 @@ fn render_menu(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(vec![
                 Span::styled(format!("{}: ", app.t.t(label)), secondary_text()),
                 Span::styled(
-                    if app.config_status_loading {
+                    if pending {
                         app.t.t("config.loading").to_string()
                     } else {
                         status.summary(app.t.lang())
@@ -3340,8 +3347,12 @@ mod tests {
         assert!(text.contains("Update available"));
         assert!(text.contains("Check failed"));
         app.config_status_loading = true;
+        app.config_status.scheme = Default::default();
         terminal.draw(|frame| ui(frame, &app)).unwrap();
-        assert!(!buffer_to_string(terminal.backend()).contains("Up to date"));
+        let text = buffer_to_string(terminal.backend());
+        assert!(!text.contains("Up to date"));
+        assert!(text.contains("Update available"));
+        assert!(text.contains("Check failed"));
     }
 
     fn buffer_to_string(backend: &TestBackend) -> String {

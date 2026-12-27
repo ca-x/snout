@@ -78,10 +78,35 @@ impl ProxyStatus {
     }
 }
 
+/// A run owns its cancellation token. Queued events keep the same token, so
+/// invalidation also rejects results produced just before a save or refresh.
+#[derive(Clone, Default)]
+pub enum Check {
+    #[default]
+    Idle,
+    Running(CancelSignal),
+    Stopped,
+    Done,
+    Failed,
+}
+
+impl Check {
+    pub fn running(&self) -> bool {
+        matches!(self, Self::Running(_))
+    }
+
+    fn reset(&mut self) {
+        if let Self::Running(cancel) = std::mem::take(self) {
+            cancel.cancel();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     pub operation: OperationProgress,
-    pub checking_updates: bool,
+    pub components: Check,
+    pub app_check: Check,
     pub app_update: crate::app_update::State,
     pub config: Option<Config>,
     pub settings_saved: Option<bool>,
@@ -130,7 +155,8 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             operation: OperationProgress::default(),
-            checking_updates: false,
+            components: Check::Idle,
+            app_check: Check::Idle,
             app_update: Default::default(),
             config: None,
             settings_saved: None,
@@ -231,6 +257,8 @@ impl Command {
 
 enum Event {
     Loaded(Box<Snapshot>),
+    Components(CancelSignal, Box<application::status::ConfigStatusSnapshot>),
+    AppChecked(CancelSignal, Option<Box<crate::app_update::State>>),
     Progress(UpdateEvent),
     Finished {
         snapshot: Box<Snapshot>,
@@ -259,17 +287,20 @@ struct Worker {
 }
 
 impl Worker {
-    fn submit(&self, command: Command) -> Result<()> {
+    fn submit(&self, command: Command, background: bool) -> Result<CancelSignal> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.closed {
             bail!("The workbench is closing");
         }
-        state.cancel = CancelSignal::new();
+        let cancel = CancelSignal::new();
         self.sender.send(Request {
             command,
-            cancel: state.cancel.clone(),
+            cancel: cancel.clone(),
         })?;
-        Ok(())
+        if !background {
+            state.cancel = cancel.clone();
+        }
+        Ok(cancel)
     }
 
     fn cancel(&self) {
@@ -415,6 +446,22 @@ impl Controller {
             bail!(message(self.snapshot.lang(), "work.busy"));
         }
         self.stop_countdown();
+        if matches!(command, Command::CheckUpdates) {
+            if !self.snapshot.components.running() {
+                self.snapshot.components = Check::Running(self.worker.submit(command, true)?);
+                self.snapshot.remote_status = None;
+            }
+            return Ok(());
+        }
+        if matches!(command, Command::CheckAppUpdate) && self.snapshot.app_update.disabled.is_none()
+        {
+            if !self.snapshot.app_check.running() {
+                self.snapshot.app_check = Check::Running(self.worker.submit(command, true)?);
+                self.snapshot.app_update.available = None;
+                self.snapshot.app_update.checked = false;
+            }
+            return Ok(());
+        }
         let reporting = command.report_command().is_some();
         let operation = match &command {
             Command::InstallScheme { config, .. } => {
@@ -429,7 +476,13 @@ impl Controller {
             }
             _ => self.snapshot.operation.clone(),
         };
-        let checking_updates = matches!(command, Command::CheckUpdates);
+        let reset_app = matches!(
+            command,
+            Command::Save(_)
+                | Command::InstallScheme { .. }
+                | Command::Refresh
+                | Command::InstallAppUpdate
+        );
         let invalidates_status = matches!(
             command,
             Command::Save(_)
@@ -443,12 +496,17 @@ impl Controller {
             Command::ApplySkins { .. } => Some(AppearanceTask::Skins),
             _ => None,
         };
-        self.worker.submit(command)?;
+        self.worker.submit(command, false)?;
+        if reset_app {
+            self.snapshot.app_check.reset();
+            self.snapshot.app_update.available = None;
+            self.snapshot.app_update.checked = false;
+        }
         if invalidates_status {
+            self.snapshot.components.reset();
             self.snapshot.remote_status = None;
         }
         self.snapshot.operation = operation;
-        self.snapshot.checking_updates = checking_updates;
         self.snapshot.theme_task = theme_task;
         self.snapshot.appearance_task = appearance_task;
         if reporting {
@@ -460,6 +518,11 @@ impl Controller {
         self.snapshot.progress = 0.0;
         self.snapshot.detail.clear();
         Ok(())
+    }
+
+    pub fn stop_check(&mut self) {
+        self.snapshot.components.reset();
+        self.snapshot.components = Check::Stopped;
     }
 
     pub fn cancel(&mut self) {
@@ -497,6 +560,28 @@ impl Controller {
                     }
                     changed = true;
                 }
+                Ok(Event::Components(cancel, status)) => {
+                    if cancel.is_cancelled() {
+                        continue;
+                    }
+                    if !status.pending() {
+                        self.snapshot.components = Check::Done;
+                    }
+                    self.snapshot.remote_status = Some(*status);
+                    changed = true;
+                }
+                Ok(Event::AppChecked(cancel, state)) => {
+                    if cancel.is_cancelled() {
+                        continue;
+                    }
+                    if let Some(state) = state {
+                        self.snapshot.app_update = *state;
+                        self.snapshot.app_check = Check::Done;
+                    } else {
+                        self.snapshot.app_check = Check::Failed;
+                    }
+                    changed = true;
+                }
                 Ok(Event::Progress(event)) => {
                     self.snapshot.operation.observe(&event);
                     self.snapshot.progress = event.progress.clamp(0.0, 1.0);
@@ -521,7 +606,7 @@ impl Controller {
                     changed = true;
                 }
                 Ok(Event::Finished {
-                    snapshot,
+                    mut snapshot,
                     report,
                     status,
                     error,
@@ -531,6 +616,15 @@ impl Controller {
                     let previous_report = self.snapshot.report.take();
                     let theme_task = self.snapshot.theme_task.take();
                     let appearance_task = self.snapshot.appearance_task.take();
+                    // A foreground completion must not roll back independent checks.
+                    snapshot.components = std::mem::take(&mut self.snapshot.components);
+                    snapshot.remote_status = self.snapshot.remote_status.take();
+                    if !snapshot.app_update.installed
+                        && snapshot.app_update.disabled == self.snapshot.app_update.disabled
+                    {
+                        snapshot.app_check = std::mem::take(&mut self.snapshot.app_check);
+                        snapshot.app_update = std::mem::take(&mut self.snapshot.app_update);
+                    }
                     self.snapshot = *snapshot;
                     let results = report
                         .as_ref()
@@ -597,7 +691,8 @@ impl Controller {
                 }
                 Ok(Event::Failed(error)) => {
                     self.snapshot.operation.finish([], false, true);
-                    self.snapshot.checking_updates = false;
+                    self.stop_check();
+                    self.snapshot.app_check = Check::Failed;
                     self.snapshot.error = Some(error);
                     self.snapshot.status = Status::Error;
                     self.snapshot.busy = false;
@@ -641,6 +736,8 @@ impl Controller {
         if !self.closed {
             self.closed = true;
             self.stop_countdown();
+            self.snapshot.components.reset();
+            self.snapshot.app_check.reset();
             self.worker.request_shutdown();
         }
     }
@@ -665,7 +762,6 @@ struct WorkerEnvironment {
     live: bool,
     engines: Vec<String>,
     appearance: Option<AppearanceTarget>,
-    remote_status: Option<application::status::ConfigStatusSnapshot>,
     fcitx_repositories: Vec<snout::api::ThemeRepository>,
     fcitx_catalog_loaded: bool,
     theme_download: Option<ThemeDownload>,
@@ -689,7 +785,6 @@ impl WorkerEnvironment {
             app_update: crate::app_update::Updater::new(live),
             engines,
             appearance,
-            remote_status: None,
             fcitx_repositories: Vec::new(),
             fcitx_catalog_loaded: false,
             theme_download: None,
@@ -858,7 +953,6 @@ fn snapshot(manager: &Manager, environment: &WorkerEnvironment, revision: u64) -
         skins,
         default_skin,
         appearance: environment.appearance.clone(),
-        remote_status: environment.remote_status.clone(),
         light_rounded,
         dark_rounded,
         fcitx_selection,
@@ -905,16 +999,48 @@ fn worker_loop(
         if matches!(request.command, Command::Shutdown) {
             break;
         }
-        let report_command = request.command.report_command();
-        if matches!(
-            request.command,
-            Command::Save(_)
-                | Command::InstallScheme { .. }
-                | Command::Update { .. }
-                | Command::Refresh
-        ) {
-            environment.remote_status = None;
+        // Read-only work shares the runtime, not the serialized write queue.
+        if matches!(request.command, Command::CheckUpdates) {
+            let manager = manager.clone();
+            let events = events.clone();
+            let cancel = request.cancel;
+            runtime.spawn(async move {
+                let publish = |status| {
+                    let _ = events.send(Event::Components(cancel.clone(), Box::new(status)));
+                };
+                let schema = manager.config.schema;
+                let lang = Lang::from_str(&manager.config.language);
+                let rime = manager.rime_dir.clone();
+                let status = application::status::stream_config_status(
+                    Ok(manager),
+                    schema,
+                    lang,
+                    rime,
+                    Some(&cancel),
+                    |partial| publish(partial.clone()),
+                )
+                .await;
+                publish(status);
+            });
+            continue;
         }
+        if matches!(request.command, Command::CheckAppUpdate)
+            && environment.app_update.state.disabled.is_none()
+        {
+            let config = manager.config.clone();
+            let mut updater = environment.app_update.clone();
+            let events = events.clone();
+            runtime.spawn(async move {
+                let result = updater
+                    .check(&config, &request.cancel)
+                    .await
+                    .ok()
+                    .map(|_| Box::new(updater.state));
+                let _ = events.send(Event::AppChecked(request.cancel, result));
+            });
+            continue;
+        }
+        let report_command = request.command.report_command();
         let result = runtime.block_on(execute(&mut manager, &mut environment, request, events));
         revision += 1;
         let (report, status, error) =
@@ -1008,27 +1134,7 @@ async fn execute(
             manager.config.schema = selected_schema;
             *environment = WorkerEnvironment::new(environment.live, manager);
         }
-        Command::CheckUpdates => {
-            let manager_snapshot = Manager {
-                config: manager.config.clone(),
-                config_path: manager.config_path.clone(),
-                rime_dir: manager.rime_dir.clone(),
-                cache_dir: manager.cache_dir.clone(),
-            };
-            let check = application::status::build_config_status_snapshot(
-                Ok(manager_snapshot),
-                manager.config.schema,
-                Lang::from_str(&manager.config.language),
-                manager.rime_dir.clone(),
-            );
-            tokio::pin!(check);
-            loop {
-                tokio::select! {
-                    status = &mut check => { environment.remote_status = Some(status); break; },
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => request.cancel.checkpoint()?,
-                }
-            }
-        }
+        Command::CheckUpdates => unreachable!("handled by the background checker"),
         Command::Save(config) => application::save_settings(manager, *config)?,
         Command::InstallScheme { config, preserve } => {
             return install_scheme(
@@ -1292,6 +1398,65 @@ mod tests {
     fn run(controller: &mut Controller, command: Command) {
         controller.submit(command).expect("submit command");
         ready(controller);
+    }
+
+    #[test]
+    fn background_check_allows_save_and_rejects_stale_results() {
+        let root = TempDir::new().unwrap();
+        let mut controller = Controller::start(Some(paths(&root))).unwrap();
+        ready(&mut controller);
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let mut config = controller.snapshot.config.clone().unwrap();
+        config.proxy_enabled = true;
+        config.proxy_address = proxy.local_addr().unwrap().to_string();
+        config.proxy_type = "http".into();
+        config.github_token = "test".into();
+        run(&mut controller, Command::Save(Box::new(config.clone())));
+        let revision = controller.snapshot.revision;
+        controller.snapshot.report = Some("previous report".into());
+        controller.snapshot.status = Status::PartialFailure;
+        controller.submit(Command::CheckUpdates).unwrap();
+        assert!(!controller.snapshot.busy);
+        assert_eq!(controller.snapshot.status, Status::PartialFailure);
+        let Check::Running(token) = controller.snapshot.components.clone() else {
+            panic!("check not started")
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            if let Ok((socket, _)) = proxy.accept() {
+                break socket;
+            }
+            assert!(Instant::now() < deadline, "did not reach the proxy");
+            thread::sleep(Duration::from_millis(5));
+        };
+        controller.submit(Command::CheckUpdates).unwrap();
+        controller.stop_check();
+        assert!(token.is_cancelled());
+        assert_eq!(controller.snapshot.revision, revision);
+        assert_eq!(
+            controller.snapshot.report.as_deref(),
+            Some("previous report")
+        );
+        controller.submit(Command::CheckUpdates).unwrap();
+        let Check::Running(token) = controller.snapshot.components.clone() else {
+            panic!("retry not started")
+        };
+        config.schema = Schema::Wubi86Jidian;
+        run(&mut controller, Command::Save(Box::new(config)));
+        assert!(token.is_cancelled());
+        assert!(matches!(controller.snapshot.components, Check::Idle));
+        drop(socket);
+        drop(proxy);
+        controller.shutdown().unwrap();
+        controller.poll();
+        assert_eq!(controller.snapshot.revision, revision + 1);
+        assert_eq!(
+            controller.snapshot.config.as_ref().unwrap().schema,
+            Schema::Wubi86Jidian
+        );
+        assert!(controller.snapshot.remote_status.is_none());
+        assert_eq!(controller.snapshot.status, Status::Success);
     }
 
     #[test]

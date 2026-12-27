@@ -4,7 +4,7 @@
 
 Snout is a native Rime maintenance workbench for Linux, macOS and Windows. The
 main task is understanding the installed scheme and updating its components.
-Keep the NSH 0.4.0 Rust backend, system window chrome, fonts, scrolling, text
+Keep the NSH 0.10.1 Rust backend, system window chrome, fonts, scrolling, text
 input and file dialogs. Desktop and CLI/TUI share freshness and operation state,
 with presentation adapted to native controls and terminal cells respectively.
 
@@ -116,3 +116,18 @@ real platform visual or input-method testing.
 - Merge topic results by GitHub repository identity. Downloads and updates never
   change the active theme. Installed bundle counts come from local keys, so they
   remain visible after restart even before another download.
+
+## Overview: interaction and motion inventory (0.8)
+
+- The selected scheme and next action lead. Keep version rows in a fixed order;
+  their local information, names and actions do not move as responses arrive.
+  Keep Lucide component icons anchored as labels change. Use one labelled NSH UI spinner
+  while checks are in flight, with an actual count, never a simulated percentage.
+- Background checks never move focus, open an alert over a draft, animate the
+  installation timeline or replace the result of a foreground operation.
+  Stop the indicator on completion, cancellation or invalidation. Show a direct
+  path to network settings on failure; do not infer that offline means current.
+- Overview buttons use the shared native hover, press, keyboard-focus and
+  disabled states. Keep diagnostic disclosure on the existing 140 ms reveal.
+  No navigation animation or sound. Reduced motion must preserve all status
+  text, counts and actions. Test light/dark, narrow width, English and Chinese.

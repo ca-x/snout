@@ -63,6 +63,7 @@ pub struct State {
     pub installed: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Updater {
     pub state: State,
     executable: Option<PathBuf>,

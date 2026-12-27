@@ -1,5 +1,5 @@
 pub(crate) use crate::application::status::{
-    build_config_status_snapshot, config_enabled_label, ConfigStatusSnapshot,
+    config_enabled_label, stream_config_status, ConfigStatusSnapshot,
 };
 use crate::i18n::{L10n, Lang};
 use ratatui::style::{Modifier, Style};

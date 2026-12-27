@@ -1,3 +1,4 @@
+use crate::application::component_status::ComponentState;
 use crate::i18n::{L10n, Lang};
 use crate::ui::config_logic::{
     config_actions, config_enabled_label, proxy_source_label, tui_theme_mode_label,
@@ -282,7 +283,7 @@ pub(crate) fn build_config_view_data<'a>(
         runtime_row(
             t.t("config.scheme_status_label").to_string(),
             loading_or(
-                state.is_loading,
+                state.is_loading && state.config_status.scheme.state == ComponentState::Unchecked,
                 t.t("config.loading"),
                 &state.config_status.scheme_status,
             ),
@@ -290,7 +291,7 @@ pub(crate) fn build_config_view_data<'a>(
         runtime_row(
             t.t("config.dict_status_label").to_string(),
             loading_or(
-                state.is_loading,
+                state.is_loading && state.config_status.dict.state == ComponentState::Unchecked,
                 t.t("config.loading"),
                 &state.config_status.dict_status,
             ),
@@ -298,7 +299,7 @@ pub(crate) fn build_config_view_data<'a>(
         runtime_row(
             t.t("config.model_status_label").to_string(),
             loading_or(
-                state.is_loading,
+                state.is_loading && state.config_status.model.state == ComponentState::Unchecked,
                 t.t("config.loading"),
                 &state.config_status.model_status,
             ),

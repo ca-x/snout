@@ -124,7 +124,9 @@ fn navigate(app: &mut Headless, navigation: &str, heading: &str) {
 #[test]
 fn empty_workbench_distinguishes_missing_versions_and_empty_logs() {
     let (_root, _paths, mut app) = workbench();
-    app.wait_for("Not installed  ·  Latest —").unwrap();
+    app.wait_for("Not installed").unwrap();
+    assert!(app.shows("Not checked"));
+    assert!(!app.shows("Latest —"));
     navigate(&mut app, "nav-activity", "Activity");
     app.press("toggle-operation-log").unwrap();
     app.wait_for("No diagnostic entries yet.").unwrap();
@@ -301,6 +303,11 @@ fn actual_root_confirms_updates_and_cancel_does_not_run_anything() {
     let (_root, paths, mut app) = workbench();
     app.press("update-all").expect("request update");
     app.wait_for("confirmation").expect("explicit confirmation");
+    assert!(app
+        .screen()
+        .texts()
+        .iter()
+        .any(|text| text.contains("Install or update all components")));
     assert!(app.shows("Preserve data & run"));
     assert!(app.shows("Discard user data and continue"));
     app.press("confirm-cancel").expect("cancel confirmation");
@@ -655,6 +662,9 @@ fn unavailable_engine_skin_controls_are_hidden_in_preview() {
 fn maintenance_actions_are_scoped_and_configuration_has_one_commit_area() {
     let (_root, _paths, mut app) = workbench();
     assert!(app.screen().matches("update-all").unwrap());
+    app.press("switch-scheme").unwrap();
+    app.wait_for("Choose a scheme").unwrap();
+    navigate(&mut app, "nav-overview", "Selected scheme");
     assert!(!app.screen().matches("browse-schemes").unwrap());
     assert!(!app.screen().matches("open-appearance").unwrap());
     for (page, title) in [

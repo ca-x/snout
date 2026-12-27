@@ -103,7 +103,7 @@ impl Client {
     ) -> Result<Vec<GitHubRelease>> {
         let t = L10n::new(self.lang);
         let mut last_err = None;
-        for attempt in 0..3 {
+        for attempt in 0..self.release_attempts {
             if let Some(signal) = cancel {
                 signal.checkpoint()?;
             }
@@ -151,7 +151,7 @@ impl Client {
         let url = format!("{CNB_BASE}/{owner}/{repo}/-/releases/tags/{tag}");
 
         let mut last_err = None;
-        for attempt in 0..3 {
+        for attempt in 0..self.release_attempts {
             if let Some(signal) = cancel {
                 signal.checkpoint()?;
             }
@@ -206,7 +206,7 @@ impl Client {
         let url = format!("{CNB_BASE}/{owner}/{repo}/-/git/tags?page={page}");
 
         let mut last_err = None;
-        for attempt in 0..3 {
+        for attempt in 0..self.release_attempts {
             if let Some(signal) = cancel {
                 signal.checkpoint()?;
             }
