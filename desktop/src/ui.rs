@@ -689,6 +689,15 @@ pub fn App(props: AppProps) -> impl IntoElement {
         .content(move || workbench(props.clone()))
 }
 
+fn quit_if_installed(update: &crate::app_update::State) -> bool {
+    if update.installed {
+        // NSH's main_window() is an invisible host. End the event loop so
+        // main can join the workers and launch the replacement exactly once.
+        nsh_core::element::desktop::quit();
+    }
+    update.installed
+}
+
 fn workbench(props: AppProps) -> AnyElement {
     crate::theme::install();
     let paths = (!props.config_path.get().is_empty()).then(|| Paths {
@@ -718,10 +727,6 @@ fn workbench(props: AppProps) -> AnyElement {
         });
     }
     set_interval(Duration::from_millis(60), move || {
-        if ui.state.with(|state| state.app_update.installed) {
-            nsh_core::element::desktop::main_window().close();
-            return;
-        }
         if live && !ui.locked() && !ui.dirty.get() && ui.state.with(|s| s.countdown.is_none()) {
             if ui.state.with(|s| matches!(s.components, Check::Idle)) {
                 ui.send(Command::CheckUpdates);
@@ -737,6 +742,9 @@ fn workbench(props: AppProps) -> AnyElement {
             return;
         }
         let next = ui.controller.with(|controller| controller.snapshot.clone());
+        if quit_if_installed(&next.app_update) {
+            return;
+        }
         if next.revision != ui.state.with(|state| state.revision) {
             if ui.saving_exclusion.get() && !next.busy {
                 if next.status == Status::Success {
@@ -2942,6 +2950,30 @@ mod app_update_tests {
     use nsh_core::{element::Root, Size};
     use nsh_engine::EngineConfig;
     use nsh_testing::Headless;
+
+    #[component]
+    fn RestartFixture() -> impl IntoElement {
+        on_key("enter", |_| {
+            quit_if_installed(&crate::app_update::State {
+                installed: true,
+                ..Default::default()
+            });
+        });
+        quit_if_installed(&crate::app_update::State::default());
+        view().child(text("Ready"))
+    }
+
+    #[test]
+    fn completed_install_quits_the_app_for_relaunch() {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<RestartFixture>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Ready").unwrap();
+        assert!(!app.quit());
+        app.press_key("enter").unwrap();
+        assert!(app.quit());
+    }
 
     #[component]
     fn UpdateFixture(props: AppProps) -> impl IntoElement {

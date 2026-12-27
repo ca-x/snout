@@ -59,7 +59,7 @@ pub struct State {
     pub checked: bool,
     /// A newer release offered by the official manifest.
     pub available: Option<Available>,
-    /// The installed release needs a normal window close and process restart.
+    /// The replacement is ready. Quit the app before restarting it.
     pub installed: bool,
 }
 
