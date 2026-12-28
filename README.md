@@ -47,6 +47,7 @@ Linux 上运行 `cargo test` 需安装 `dbus-daemon`。Fcitx5 集成测试使用
 耗时操作在后台工作线程中执行；更新可取消，覆盖用户数据和执行 hooks 前需显式确认。
 在概览可以安装、更新、停止检查或重查，组件操作紧邻对应状态。[查看实测对比与截图](docs/ux-v0.8.0/)。方案页先选系列，万象可再选标准版或对应的 Pro 辅助码。
 底栏显示完整安装目标，可“仅保存”或“保存并安装”。在“外观”直接点选每页候选数并预览，点击“应用候选数”写入当前方案。
+在“设置 → 常规 → 桌面外观”可[预览 Omarchy 配色](docs/ux-v0.8.2/)。默认跟随系统；桌面外观、终端配色和输入法皮肤互不影响。
 已完成的安装步骤和 JSON 报告可在“活动”查看，Shell 补全在设置的工具区导出。
 CLI 与桌面端使用同一份配置；避免同时在多个窗口或终端中执行更新。
 使用 hooks 的平台还需要在 `PATH` 中找到 `sh`；填写脚本文件路径，而不是命令字符串。
@@ -560,6 +561,8 @@ archives contain the native executable. Verify `SHA256SUMS` before opening unsig
 The desktop overview and TUI menu explicitly distinguish up-to-date, update available,
 not installed, unchecked, failed and unsupported components. Installation progress uses
 an event-driven step timeline with loading feedback; desktop diagnostic logs are collapsed.
+Settings → General → Desktop appearance follows the OS by default. Preview the
+[Omarchy palettes](docs/ux-v0.8.2/) without changing your terminal or Rime skin.
 Use `snout status` or `snout status --json` for read-only component checks without installing anything.
 
 The `snout-bin` AUR package continues to install only CLI/TUI. Both frontends share the

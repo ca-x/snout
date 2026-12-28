@@ -406,7 +406,7 @@ pub(super) fn operation_timeline(ui: Ui) -> AnyElement {
                                 .child(
                                     icon()
                                         .name(move || step_icon(entry.get().step_state(stage)))
-                                        .size(nsh_longbridge::Size::Xs)
+                                        .size(nsh_ui::Size::Xs)
                                         .spin(move || entry.get().step_state(stage) == StepState::Active)
                                         .text_color(move || step_color(entry.get().step_state(stage))),
                                 )
@@ -432,7 +432,6 @@ mod tests {
 
     #[component]
     fn ExperienceFixture(props: AppProps) -> impl IntoElement {
-        crate::theme::install();
         let controller = Controller::start(Some(Paths {
             config: props.config_path.get().to_string().into(),
             rime: props.rime_path.get().to_string().into(),

@@ -4,11 +4,22 @@
 
 # snout desktop
 
-A native Rust input-method workbench built with NSH 0.10.1 and
-[NSH Longbridge](https://longbridge.github.io/nsh-longbridge/). No webview, JavaScript
+A native Rust input-method workbench built with NSH 0.11.1 and
+[NSH UI 0.2.0](https://ui.nsh.dev/). No webview, JavaScript
 runtime, browser assets, or NSH dependencies are added to the root CLI package.
 This directory is a separate Cargo workspace; it consumes `snout` through a path
 dependency.
+
+## Desktop appearance
+
+Settings → General → Desktop appearance follows the OS by default. Preview
+[Omarchy](https://github.com/native-shell/nsh-omarchy)'s Tokyo Night or Flexoki
+Light, then save or revert. This does not change the terminal or Rime skin.
+Linux also offers **Omarchy · Follow local theme** when the desktop worker finds
+a valid `~/.local/state/omarchy/current/theme/colors.toml` at startup. Changes
+to that palette apply live while selected. If unavailable at startup or in
+isolated preview, the local option falls back to System without losing the
+saved preference.
 
 ## GitHub authentication
 
@@ -174,7 +185,7 @@ it; fixed-rounding themes do not pretend to offer a toggle.
   is needed. GitHub HTTPS is the trust root; these manifests are not independently signed.
   macOS packaging applies ad-hoc signing so installer validation can run; Developer ID
   signing/notarization is still needed for trusted distribution to other Macs.
-- The desktop pins NSH and `nsh-updater` to 0.10.1. Snout checks the manifest
+- The desktop pins NSH and `nsh-updater` to 0.11.1. Snout checks the manifest
   application ID before the updater evaluates the version and platform.
   The desktop consumes the shared library without its default `tui` feature.
 

@@ -109,6 +109,7 @@ pub struct Snapshot {
     pub app_check: Check,
     pub app_update: crate::app_update::State,
     pub config: Option<Config>,
+    pub omarchy_available: bool,
     pub settings_saved: Option<bool>,
     pub appearance_task: Option<AppearanceTask>,
     pub revision: u64,
@@ -159,6 +160,7 @@ impl Default for Snapshot {
             app_check: Check::Idle,
             app_update: Default::default(),
             config: None,
+            omarchy_available: false,
             settings_saved: None,
             appearance_task: None,
             revision: 0,
@@ -759,6 +761,7 @@ impl Drop for Controller {
 
 struct WorkerEnvironment {
     app_update: crate::app_update::Updater,
+    omarchy_available: bool,
     live: bool,
     engines: Vec<String>,
     appearance: Option<AppearanceTarget>,
@@ -783,6 +786,9 @@ impl WorkerEnvironment {
         Self {
             live,
             app_update: crate::app_update::Updater::new(live),
+            omarchy_available: live
+                && cfg!(target_os = "linux")
+                && nsh_omarchy::Theme::load_system().is_ok(),
             engines,
             appearance,
             fcitx_repositories: Vec::new(),
@@ -937,6 +943,7 @@ fn snapshot(manager: &Manager, environment: &WorkerEnvironment, revision: u64) -
     };
     Snapshot {
         app_update: environment.app_update.state.clone(),
+        omarchy_available: environment.omarchy_available,
         config: Some(config.clone()),
         settings_saved: environment.settings_saved,
         revision,

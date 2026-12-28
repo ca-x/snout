@@ -4,7 +4,7 @@
 
 Snout is a native Rime maintenance workbench for Linux, macOS and Windows. The
 main task is understanding the installed scheme and updating its components.
-Keep the NSH 0.10.1 Rust backend, system window chrome, fonts, scrolling, text
+Keep the NSH 0.11.1 Rust backend, system window chrome, fonts, scrolling, text
 input and file dialogs. Desktop and CLI/TUI share freshness and operation state,
 with presentation adapted to native controls and terminal cells respectively.
 
@@ -35,9 +35,10 @@ with presentation adapted to native controls and terminal cells respectively.
 - The page header identifies the current destination. Update all and Check updates
   belong to Overview. Component updates sit beside their status, with unsupported
   actions hidden. Diagnostic refresh belongs inside its disclosure.
-- `desktop/src/theme.json` owns every light/dark color. Rust reads `theme()`;
-  component part classes use the same semantic tokens. Blue denotes actions and
-  selection; destructive actions and errors use the destructive role.
+- `desktop/src/theme.json` supplies the default light/dark colors. Optional
+  Omarchy palettes change the same semantic tokens and use square corners.
+  Rust reads `theme()`; component part classes use the same roles. Use primary
+  for actions and selection and destructive for errors and destructive actions.
 - System typography: 28 point scheme identity, 22 page title, 20 section heading,
   16 section label, 14 control/body, 12–13 supporting text. Spacing uses the NSH
   4 point scale: 8 within controls, 12 between peers, 16 within sections, 24
@@ -48,10 +49,10 @@ with presentation adapted to native controls and terminal cells respectively.
 ## Controls and interaction
 
 - Use NSH semantic buttons, inputs, selects, switches, progress and modal dialog.
-  Longbridge supplies styled buttons, alerts, empty states, badges, inputs, selects,
+  NSH UI supplies styled buttons, alerts, empty states, badges, inputs, selects,
   switches and icons; app helpers style their parts, disabled, focus, active and
   selected states. Confirmation actions and the diagnostics disclosure use
-  Longbridge buttons so hover, pressed and focus feedback stay consistent.
+  NSH UI buttons so hover, pressed and focus feedback stay consistent.
 - Keep drafts separate from persisted configuration. Show a fixed save/revert
   strip across destinations when the draft changes. Revert restores the loaded
   configuration. Ordinary saves run directly after validation; model patch changes

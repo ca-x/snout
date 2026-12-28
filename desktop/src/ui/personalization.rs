@@ -15,7 +15,8 @@ fn choice(
         .checked(checked)
         .disabled(move || ui.locked())
         .on_change(move |_: &bool| choose())
-        .app_class(Some("rounded-md border border-border bg-card checked:border-primary checked:bg-accent checked:font-bold focus:outline-2 focus:outline-ring focus:outline-offset-2 disabled:opacity-50".into()))
+        .rounded(radius(6.0))
+        .app_class(Some("border border-border bg-card checked:border-primary checked:bg-accent checked:font-bold focus:outline-2 focus:outline-ring focus:outline-offset-2 disabled:opacity-50".into()))
         .min_h(px(38.0))
         .px_3()
         .py_2()
@@ -82,7 +83,7 @@ fn scheme_family(ui: Ui, schema: Schema) -> AnyElement {
         .child(when(checked, move || {
             icon()
                 .name(IconName::Check)
-                .size(nsh_longbridge::Size::Sm)
+                .size(nsh_ui::Size::Sm)
                 .text_color(accent)
         }))
         .into_element()
@@ -96,7 +97,7 @@ fn wanxiang_editions(ui: Ui) -> AnyElement {
             let editions = Schema::all().iter().filter(|s| s.is_wanxiang())
                 .map(|s| (s.i18n_key().into(), labels.t(s.i18n_key()).into()))
                 .collect();
-            picker(ui, "wanxiang-edition", "Wanxiang edition", "万象版本", editions,
+            picker(ui, "wanxiang-edition", "Wanxiang edition", "万象版本", PickerItems::Searchable(editions),
                 move || ui.draft.with(|c| c.schema.i18n_key().into()),
                 move |key| {
                     if let Some(&edition) = Schema::all().iter().find(|s| s.i18n_key() == key) {
@@ -150,7 +151,7 @@ fn candidate_preview(ui: Ui) -> AnyElement {
         .test_id("candidate-preview")
         .p_4()
         .gap_3()
-        .rounded(px(8.0))
+        .rounded(radius(8.0))
         .bg(canvas)
         .child(
             view()
@@ -193,7 +194,7 @@ fn candidate_preview(ui: Ui) -> AnyElement {
                             .gap_2()
                             .px_3()
                             .py_2()
-                            .rounded(px(6.0))
+                            .rounded(radius(6.0))
                             .bg(move || if index == 0 { accent() } else { canvas() })
                             .child(
                                 text((index + 1).to_string())

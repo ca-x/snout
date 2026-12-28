@@ -4,7 +4,7 @@ use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 use snout::config::Manager;
 use snout::i18n::Lang;
-use snout::types::{Config, Schema};
+use snout::types::{Config, DesktopTheme, Schema};
 use snout_desktop::controller::Paths;
 use snout_desktop::{App, AppProps};
 use std::time::Duration;
@@ -88,7 +88,15 @@ fn language_changes_translate_settings_and_revert_across_tabs() {
     app.press("language-trigger").unwrap();
     app.wait_for("role:option[简体中文]").unwrap();
     app.press("role:option[简体中文]").unwrap();
-    for label in ["常规", "跟随系统", "保留", "询问", "文件与工具"] {
+    for label in [
+        "常规",
+        "桌面外观",
+        "跟随系统外观",
+        "跟随系统",
+        "保留",
+        "询问",
+        "文件与工具",
+    ] {
         app.wait_for(label).unwrap();
     }
     app.press("tui-theme-trigger").unwrap();
@@ -105,6 +113,90 @@ fn language_changes_translate_settings_and_revert_across_tabs() {
     app.wait_for("System").unwrap();
     app.wait_for("Preserve").unwrap();
     assert_eq!(persisted(&paths).language, "en");
+}
+
+fn canvas_color(app: &Headless) -> u32 {
+    app.screen()
+        .view_style("snout-workbench")
+        .unwrap()
+        .unwrap()
+        .background_color
+        .unwrap()
+}
+
+fn choose_appearance(app: &mut Headless, label: &str) {
+    app.press("desktop-theme-trigger").unwrap();
+    let option = format!("role:option[{label}]");
+    app.wait_for(&option).unwrap();
+    assert!(!app.shows("Omarchy · Follow local theme"));
+    app.press(&option).unwrap();
+    app.wait_for_gone(&option, Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn desktop_palette_previews_reverts_and_saves_without_changing_terminal_or_rime() {
+    let (_root, paths, mut app) = workbench_with(|c| c.tui_theme_mode = "dark".into());
+    navigate(&mut app, "nav-settings", "Desktop appearance");
+    let system = canvas_color(&app);
+    let before = persisted(&paths);
+    choose_appearance(&mut app, "Omarchy · Tokyo Night");
+    app.wait_for("unsaved-changes").unwrap();
+    assert_eq!(canvas_color(&app), 0x1a1b26ff);
+    assert_eq!(
+        app.screen()
+            .view_style("nav-settings")
+            .unwrap()
+            .unwrap()
+            .corner_radii,
+        [px(0.0); 4]
+    );
+    assert_eq!(persisted(&paths), before);
+    app.press("discard-draft").unwrap();
+    app.wait_for("Follow system").unwrap();
+    assert_eq!(canvas_color(&app), system);
+    assert_eq!(
+        app.screen()
+            .view_style("nav-settings")
+            .unwrap()
+            .unwrap()
+            .corner_radii,
+        [px(6.0); 4]
+    );
+    choose_appearance(&mut app, "Omarchy · Flexoki Light");
+    app.press("save-draft").unwrap();
+    app.wait_for("Completed").unwrap();
+    app.wait_for_gone("unsaved-changes", Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(canvas_color(&app), 0xfffcf0ff);
+    assert_eq!(
+        persisted(&paths),
+        Config {
+            desktop_theme: DesktopTheme::FlexokiLight,
+            ..before
+        }
+    );
+    assert!(!paths.rime.exists());
+    choose_appearance(&mut app, "Follow system");
+    app.set_environment("dark system", |e| {
+        e.color_scheme = nsh_engine::ColorScheme::Dark
+    })
+    .unwrap();
+    assert_eq!(canvas_color(&app), 0x171b22ff);
+    app.set_environment("light system", |e| {
+        e.color_scheme = nsh_engine::ColorScheme::Light
+    })
+    .unwrap();
+    assert_eq!(canvas_color(&app), 0xf5f6f8ff);
+}
+
+#[test]
+fn local_theme_in_an_isolated_profile_falls_back_without_losing_the_preference() {
+    let (_root, paths, mut app) = workbench_with(|c| c.desktop_theme = DesktopTheme::Omarchy);
+    navigate(&mut app, "nav-settings", "Follow system");
+    choose_appearance(&mut app, "Omarchy · Tokyo Night");
+    app.press("discard-draft").unwrap();
+    app.wait_for("Follow system").unwrap();
+    assert_eq!(persisted(&paths).desktop_theme, DesktopTheme::Omarchy);
 }
 
 fn wait_for_navigation(app: &mut Headless, navigation: &str, heading: &str) {
@@ -377,7 +469,7 @@ fn actual_root_exclusion_crud_and_errors_use_temporary_configuration() {
 fn actual_root_exports_real_completion_through_native_save_dialog() {
     let (root, _paths, mut app) = workbench();
     let target = root.path().join("snout.fish");
-    app.on_pick_save_path(Some(target.clone()))
+    app.on_save_dialog(Some(target.clone()))
         .expect("native save dialog response");
     settings_panel(&mut app, "settings-files", "export-fish");
     app.press("export-fish").expect("export completion");
@@ -563,7 +655,7 @@ fn json_export_matches_shared_report_for_real_failed_operation() {
         .expect("JSON report")
         .to_string();
     let target = root.path().join("report.json");
-    app.on_pick_save_path(Some(target.clone()))
+    app.on_save_dialog(Some(target.clone()))
         .expect("native save dialog response");
     app.press("export-json").expect("export shared JSON");
     app.wait_for("Completed").expect("export completed");

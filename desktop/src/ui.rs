@@ -2,16 +2,16 @@ use crate::controller::{
     self, AppearanceTask, Check, Command, Controller, Paths, Snapshot, Status, ThemeTask,
 };
 use crate::theme::{
-    accent, canvas, danger, ink, line, muted, on_accent, selection, sidebar_surface, surface,
+    accent, canvas, danger, ink, line, muted, on_accent, radius, selection, sidebar_surface,
+    surface,
 };
 use base64::prelude::*;
 use nsh_base::theme;
 use nsh_base::{button, input, progress, tab, tabs, SelectItem, SelectValue};
 use nsh_core::animation::{KeyframeTiming, MotionChannel, MotionSpec};
 use nsh_core::element::{on_key, ImageSrc};
-use nsh_core::file_dialog::SaveDialog;
 use nsh_core::prelude::*;
-use nsh_longbridge::{
+use nsh_ui::{
     alert, alert_action, alert_description, alert_title, empty, empty_description, empty_header,
     empty_media, empty_title, icon, switch, AlertVariant, ButtonVariant, EmptyMediaVariant,
     IconName,
@@ -20,7 +20,7 @@ use snout::application::{self, UpdateAction};
 use snout::cli::CompletionShell;
 use snout::i18n::Lang;
 use snout::skin;
-use snout::types::{Config, Schema};
+use snout::types::{Config, DesktopTheme, Schema};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -123,6 +123,16 @@ impl Ui {
 
     fn locale(self) -> &'static str {
         crate::i18n::locale(self.lang())
+    }
+
+    // A profile can travel between machines. Fall back without rewriting its preference.
+    fn desktop_theme(self) -> DesktopTheme {
+        match self.draft.with(|config| config.desktop_theme) {
+            DesktopTheme::Omarchy if !self.state.with(|state| state.omarchy_available) => {
+                DesktopTheme::System
+            }
+            mode => mode,
+        }
     }
 
     fn message(self, key: &str) -> String {
@@ -399,12 +409,13 @@ impl Ui {
 
     fn export(self, content: String, name: &'static str) {
         spawn(async move {
-            match pick_save_path(
-                SaveDialog::new()
-                    .file_name(name)
-                    .title(self.tr("Export", "导出")),
-            )
-            .await
+            let label = self.tr("Export", "导出");
+            match file_dialog()
+                .file_name(name)
+                .title(label)
+                .button_label(label)
+                .save_file()
+                .await
             {
                 Ok(Some(path)) => self.send(Command::Export { path, content }),
                 Ok(None) => {}
@@ -460,8 +471,8 @@ fn styled_action(
     ui: Ui,
     style: ButtonStyle,
     enabled: impl Fn() -> bool + 'static,
-) -> nsh_longbridge::ButtonElement {
-    nsh_longbridge::button()
+) -> nsh_ui::ButtonElement {
+    nsh_ui::button()
         .disabled(move || ui.locked() || !enabled())
         .variant(match style {
             ButtonStyle::Primary => ButtonVariant::Default,
@@ -504,7 +515,7 @@ fn field(
         .gap_2()
         .child(caption(ui, en, zh))
         .child(
-            nsh_longbridge::input()
+            nsh_ui::input()
                 .test_id(id)
                 .accessibility_label(move || Some(ui.tr(en, zh).into()))
                 .value(move || Some(ui.draft.with(&get).into()))
@@ -534,20 +545,29 @@ fn toggle(
         .into_element()
 }
 
+enum PickerItems {
+    Options(Vec<(String, String)>),
+    Searchable(Vec<(String, String)>),
+}
+
 fn picker(
     ui: Ui,
     id: &str,
     en: &'static str,
     zh: &'static str,
-    items: Vec<(String, String)>,
+    items: PickerItems,
     get: impl Fn() -> String + 'static,
     set: impl Fn(String) + 'static,
 ) -> AnyElement {
+    let (items, searchable) = match items {
+        PickerItems::Options(items) => (items, false),
+        PickerItems::Searchable(items) => (items, true),
+    };
     view()
         .gap_2()
         .child(caption(ui, en, zh))
         .child(
-            nsh_longbridge::select()
+            nsh_ui::select()
                 .test_id(id)
                 .w_full()
                 .trigger_class("w-full")
@@ -560,7 +580,7 @@ fn picker(
                 )
                 .value(move || SelectValue::from(get()))
                 .disabled(move || ui.locked())
-                .searchable(true)
+                .searchable(searchable)
                 .search_placeholder(move || {
                     Some(format!("{} {}", ui.tr("Search", "搜索"), ui.tr(en, zh)).into())
                 })
@@ -602,7 +622,7 @@ fn translated_picker(
             id,
             en,
             zh,
-            items,
+            PickerItems::Options(items),
             move || ui.draft.with(get),
             move |value| ui.edit(|config| set(config, value)),
         )
@@ -624,10 +644,12 @@ fn config_picker(
         id,
         en,
         zh,
-        choices
-            .iter()
-            .map(|(key, label)| (key.to_string(), label.to_string()))
-            .collect(),
+        PickerItems::Options(
+            choices
+                .iter()
+                .map(|(key, label)| (key.to_string(), label.to_string()))
+                .collect(),
+        ),
         move || ui.draft.with(&get),
         move |value| ui.edit(|config| set(config, value)),
     )
@@ -679,6 +701,8 @@ fn new_ui(controller: Controller) -> Ui {
     };
     let language = computed(move || ui.locale());
     effect(move || set_locale(nsh_core::platform::Locale::parse(language.get())));
+    let appearance = computed(move || ui.desktop_theme());
+    effect(move || crate::theme::apply(appearance.get()));
     ui
 }
 
@@ -699,7 +723,6 @@ fn quit_if_installed(update: &crate::app_update::State) -> bool {
 }
 
 fn workbench(props: AppProps) -> AnyElement {
-    crate::theme::install();
     let paths = (!props.config_path.get().is_empty()).then(|| Paths {
         config: props.config_path.get().to_string().into(),
         rime: props.rime_path.get().to_string().into(),
@@ -991,7 +1014,7 @@ fn sidebar(ui: Ui) -> AnyElement {
                 .gap_3()
                 .px_3()
                 .min_h(px(38.0))
-                .rounded(px(6.0))
+                .rounded(radius(6.0))
                 .bg(move || {
                     if ui.page.get() == page {
                         selection()
@@ -1256,7 +1279,7 @@ fn status_bar(ui: Ui) -> AnyElement {
                             })
                             .px_3()
                             .py_1()
-                            .rounded(px(4.0))
+                            .rounded(radius(4.0))
                             .focus(|style| {
                                 style
                                     .outline(px(2.0))
@@ -1303,7 +1326,7 @@ fn confirmation(ui: Ui) -> AnyElement {
                                         .test_id("confirmation")
                                         .p_5()
                                         .gap_3()
-                                        .rounded(px(8.0))
+                                        .rounded(radius(8.0))
                                         .bg(surface)
                                         .border_1()
                                         .border_color(line)
@@ -1405,7 +1428,7 @@ fn confirmation(ui: Ui) -> AnyElement {
                                                 .flex_wrap()
                                                 .gap_3()
                                                 .child(
-                                                    nsh_longbridge::button()
+                                                    nsh_ui::button()
                                                         .variant(ButtonVariant::Outline)
                                                         .test_id("confirm-cancel")
                                                         .on_press(move |_: &_| {
@@ -1416,7 +1439,7 @@ fn confirmation(ui: Ui) -> AnyElement {
                                                         })),
                                                 )
                                                 .child(
-                                                    nsh_longbridge::button()
+                                                    nsh_ui::button()
                                                         .variant(ButtonVariant::Default)
                                                         .test_id("confirm-continue")
                                                         .on_press(move |_: &_| ui.confirm(true))
@@ -1442,7 +1465,7 @@ fn confirmation(ui: Ui) -> AnyElement {
                                                             })
                                                     },
                                                     move || {
-                                                        nsh_longbridge::button()
+                                                        nsh_ui::button()
                                                             .variant(ButtonVariant::Destructive)
                                                             .test_id("confirm-discard")
                                                             .on_press(move |_: &_| {
@@ -1577,9 +1600,9 @@ fn overview(ui: Ui) -> AnyElement {
                 )),
         )
         .child(
-            nsh_longbridge::button()
+            nsh_ui::button()
                 .variant(ButtonVariant::Ghost)
-                .size(nsh_longbridge::Size::Sm)
+                .size(nsh_ui::Size::Sm)
                 .test_id("toggle-diagnostics")
                 .self_start()
                 .accessibility_label(move || {
@@ -1601,7 +1624,7 @@ fn overview(ui: Ui) -> AnyElement {
                                 IconName::ChevronDown
                             }
                         })
-                        .size(nsh_longbridge::Size::Sm),
+                        .size(nsh_ui::Size::Sm),
                 )
                 .child(
                     text(move || ui.tr("Diagnostics & file locations", "诊断与文件位置"))
@@ -1750,7 +1773,7 @@ fn theme_tag(label: String) -> AnyElement {
         .text_color(muted)
         .px_2()
         .py_1()
-        .rounded(px(4.0))
+        .rounded(radius(4.0))
         .bg(canvas)
         .into_element()
 }
@@ -1775,7 +1798,7 @@ fn theme_filter(ui: Ui, market: bool) -> AnyElement {
         .text_size(px(14.0))
         .bg(surface)
         .text_color(ink)
-        .rounded(px(6.0))
+        .rounded(radius(6.0))
         .border_1()
         .border_color(line)
         .focus(|style| style.outline(px(2.0)).outline_color(accent))
@@ -1997,7 +2020,7 @@ fn local_themes(ui: Ui) -> AnyElement {
                             "fcitx-light-theme",
                             "Light mode",
                             "浅色模式",
-                            choices.clone(),
+                            PickerItems::Searchable(choices.clone()),
                             move || ui.light_theme.get(),
                             move |key| ui.light_theme.set(key),
                         ))
@@ -2012,7 +2035,7 @@ fn local_themes(ui: Ui) -> AnyElement {
                             "fcitx-dark-theme",
                             "Dark mode",
                             "暗色模式",
-                            choices,
+                            PickerItems::Searchable(choices),
                             move || ui.dark_theme.get(),
                             move |key| ui.dark_theme.set(key),
                         ))
@@ -2226,7 +2249,7 @@ fn fcitx_appearance(ui: Ui) -> AnyElement {
             .selected(move || ui.theme_page.get() == page)
             .px_3()
             .py_2()
-            .rounded(px(6.0))
+            .rounded(radius(6.0))
             .focus(|style| style.outline(px(2.0)).outline_color(accent))
             .active(|style| style.opacity(0.75))
             .on_press(move || {
@@ -2256,9 +2279,9 @@ fn fcitx_appearance(ui: Ui) -> AnyElement {
                 .self_start()
                 .gap_1()
                 .p_1()
-                .rounded(px(8.0))
+                .rounded(radius(8.0))
                 .bg(canvas)
-                .indicator_style(|style| style.top_1().bottom_1().rounded_md().bg(surface))
+                .indicator_style(|style| style.top_1().bottom_1().rounded(radius(6.0)).bg(surface))
                 .child(theme_tab(
                     ThemePage::Local,
                     "local-themes-tab",
@@ -2364,7 +2387,7 @@ fn builtin_appearance(ui: Ui) -> AnyElement {
             "default-skin",
             "Default skin",
             "默认皮肤",
-            presets,
+            PickerItems::Searchable(presets),
             move || ui.default_skin.get(),
             move |value| ui.default_skin.set(value),
         ))
@@ -2390,19 +2413,25 @@ fn builtin_appearance(ui: Ui) -> AnyElement {
 }
 
 fn settings_tabs(ui: Ui) -> AnyElement {
-    let mut strip = nsh_longbridge::tabs_list()
-        .variant(nsh_longbridge::TabsVariant::Line)
+    let mut strip = nsh_ui::tabs_list()
+        .variant(nsh_ui::TabsVariant::Line)
         .accessibility_label(move || Some(ui.tr("Settings", "设置").into()));
     for name in ["general", "network", "automation", "files", "updates"] {
         let key = format!("tabs.{name}");
         strip = strip.child(
-            nsh_longbridge::tabs_trigger()
+            nsh_ui::tabs_trigger()
                 .value(name)
                 .test_id(&format!("settings-{name}"))
-                .child(text(move || ui.message(&key))),
+                .child(text(move || ui.message(&key)).text_color(move || {
+                    if ui.settings_tab.get() == name {
+                        ink()
+                    } else {
+                        muted()
+                    }
+                })),
         );
     }
-    nsh_longbridge::tabs()
+    nsh_ui::tabs()
         .value(move || Some(ui.settings_tab.get()))
         .on_change(move |value: &SharedString| {
             ui.settings_tab.set(value.clone());
@@ -2520,6 +2549,53 @@ fn update_settings(ui: Ui) -> AnyElement {
         .into_element()
 }
 
+fn desktop_theme_picker(ui: Ui) -> AnyElement {
+    use DesktopTheme::*;
+    let options = computed(move || {
+        (
+            ui.tr("Follow system", "跟随系统外观"),
+            ui.tr("Omarchy · Follow local theme", "Omarchy · 跟随本机主题"),
+            ui.state.with(|s| s.omarchy_available),
+        )
+    });
+    dynamic(move || {
+        let (system_label, local_label, local) = options.get();
+        let choices = [
+            (System, "system", system_label),
+            (TokyoNight, "tokyo-night", "Omarchy · Tokyo Night"),
+            (FlexokiLight, "flexoki-light", "Omarchy · Flexoki Light"),
+            (Omarchy, "omarchy", local_label),
+        ];
+        picker(
+            ui,
+            "desktop-theme",
+            "Desktop appearance",
+            "桌面外观",
+            PickerItems::Options(
+                choices
+                    .iter()
+                    .filter(|(mode, _, _)| local || *mode != Omarchy)
+                    .map(|(_, id, label)| (id.to_string(), label.to_string()))
+                    .collect(),
+            ),
+            move || {
+                let mode = ui.desktop_theme();
+                choices
+                    .iter()
+                    .find(|c| c.0 == mode)
+                    .map_or("system", |c| c.1)
+                    .into()
+            },
+            move |value| {
+                if let Some((mode, _, _)) = choices.iter().find(|c| c.1 == value) {
+                    ui.edit(|config| config.desktop_theme = *mode);
+                }
+            },
+        )
+    })
+    .into_element()
+}
+
 fn general_settings(ui: Ui) -> AnyElement {
     section(ui, "General", "常规")
         .child(config_picker(
@@ -2531,6 +2607,7 @@ fn general_settings(ui: Ui) -> AnyElement {
             |config| config.language.clone(),
             |config, value| config.language = value,
         ))
+        .child(desktop_theme_picker(ui))
         .child(translated_picker(
             ui,
             "tui-theme",
@@ -2543,11 +2620,6 @@ fn general_settings(ui: Ui) -> AnyElement {
             ],
             |config| config.tui_theme_mode.clone(),
             |config, value| config.tui_theme_mode = value,
-        ))
-        .child(caption(
-            ui,
-            "Desktop appearance follows your operating system.",
-            "桌面外观跟随操作系统。",
         ))
         .child(translated_picker(
             ui,
@@ -2753,7 +2825,7 @@ fn exclusions(ui: Ui) -> AnyElement {
                 .disabled(move || ui.locked())
                 .min_h(px(38.0))
                 .px_3()
-                .rounded(px(6.0))
+                .rounded(radius(6.0))
                 .border_1()
                 .border_color(line)
                 .focus(|style| {
@@ -2977,7 +3049,6 @@ mod app_update_tests {
 
     #[component]
     fn UpdateFixture(props: AppProps) -> impl IntoElement {
-        crate::theme::install();
         let controller = Controller::start(Some(Paths {
             config: props.config_path.get().to_string().into(),
             rime: props.rime_path.get().to_string().into(),
@@ -3049,7 +3120,6 @@ mod theme_tests {
 
     #[component]
     fn ThemeFixture(props: AppProps) -> impl IntoElement {
-        crate::theme::install();
         let paths = Paths {
             config: props.config_path.get().to_string().into(),
             rime: props.rime_path.get().to_string().into(),

@@ -307,10 +307,29 @@ impl Engine {
 }
 
 // ── 配置 ──
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DesktopTheme {
+    TokyoNight,
+    FlexokiLight,
+    Omarchy,
+    #[default]
+    #[serde(other)]
+    System,
+}
+
+impl DesktopTheme {
+    fn is_system(&self) -> bool {
+        *self == Self::System
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub schema: Schema,
+    #[serde(skip_serializing_if = "DesktopTheme::is_system")]
+    pub desktop_theme: DesktopTheme,
     pub tui_theme_mode: String,   // "auto" | "light" | "dark"
     pub user_data_policy: String, // "prompt" | "preserve" | "discard"
     pub use_mirror: bool,
@@ -336,6 +355,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             schema: Schema::WanxiangBase,
+            desktop_theme: DesktopTheme::System,
             tui_theme_mode: "auto".into(),
             user_data_policy: "prompt".into(),
             use_mirror: false,
@@ -597,6 +617,35 @@ mod tests {
         assert!(!config.proxy_enabled);
         assert!(!config.model_patch_enabled);
         assert_eq!(config.language, "zh");
+    }
+
+    #[test]
+    fn desktop_theme_is_optional_and_independent_of_terminal_appearance() {
+        for json in [
+            r#"{"tui_theme_mode":"dark"}"#,
+            r#"{"tui_theme_mode":"dark","desktop_theme":"future"}"#,
+        ] {
+            let config: Config = serde_json::from_str(json).unwrap();
+            assert_eq!(config.desktop_theme, DesktopTheme::System);
+            assert_eq!(config.tui_theme_mode, "dark");
+            assert!(serde_json::to_value(config)
+                .unwrap()
+                .get("desktop_theme")
+                .is_none());
+        }
+        for (theme, name) in [
+            (DesktopTheme::TokyoNight, "tokyo-night"),
+            (DesktopTheme::FlexokiLight, "flexoki-light"),
+            (DesktopTheme::Omarchy, "omarchy"),
+        ] {
+            let config = Config {
+                desktop_theme: theme,
+                ..Config::default()
+            };
+            let json = serde_json::to_value(&config).unwrap();
+            assert_eq!(json["desktop_theme"], name);
+            assert_eq!(serde_json::from_value::<Config>(json).unwrap(), config);
+        }
     }
 
     #[test]
