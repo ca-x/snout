@@ -24,7 +24,9 @@ TARGETS = {
 }
 
 
-def package_desktop(target, version, target_dir, output_dir, sign=False):
+def package_desktop(target, version, target_dir, output_dir, sign=False, *, stage_app=False):
+    if stage_app and not target.endswith("apple-darwin"):
+        raise ValueError("--stage-app requires a macOS target")
     suffix = TARGETS[target]
     windows = target.endswith("windows-msvc")
     executable = "snout-desktop.exe" if windows else "snout-desktop"
@@ -98,6 +100,8 @@ def package_desktop(target, version, target_dir, output_dir, sign=False):
         resources = package / ("Contents/Resources/nsh" if target.endswith("apple-darwin") else "nsh")
         resources.mkdir(parents=True, exist_ok=True)
         (resources / "app.json").write_text(metadata, encoding="utf-8", newline="\n")
+        if stage_app:
+            return shutil.copytree(package, output_dir / package.name)
         if sign and target.endswith("apple-darwin"):
             subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(package)], check=True)
         artifact = output_dir / f"{name}.tar.gz"
@@ -123,6 +127,7 @@ def main():
     )
     parser.add_argument("--output-dir", type=Path, default=root / "dist")
     parser.add_argument("--tag")
+    parser.add_argument("--stage-app", action="store_true", help="Stage an unsigned macOS bundle for external signing")
     arguments = parser.parse_args()
     with (root / "desktop" / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
@@ -131,7 +136,7 @@ def main():
     print(
         package_desktop(
             arguments.target, version, arguments.target_dir, arguments.output_dir,
-            sign=sys.platform == "darwin",
+            sign=sys.platform == "darwin", stage_app=arguments.stage_app,
         )
     )
 

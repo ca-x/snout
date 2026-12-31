@@ -1,0 +1,61 @@
+name: Package macOS desktop
+on:
+  workflow_call:
+    inputs:
+      prefix:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        arch: [aarch64, x86_64]
+    env:
+      TARGET: ${{ matrix.arch }}-apple-darwin
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-${{ env.TARGET }}
+          path: desktop/target/${{ env.TARGET }}/release
+      - name: Prepare Snout bundle and validate release version
+        id: bundle
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          python3 scripts/package-desktop.py --stage-app --target "$TARGET" --output-dir staging "${args[@]}"
+          python3 -c 'import plistlib; print("version=" + plistlib.load(open("staging/snout.app/Contents/Info.plist", "rb"))["CFBundleVersion"])' >> "$GITHUB_OUTPUT"
+      - name: Sign and package macOS updater archive
+        id: apple
+        uses: ShintoKosei/apple-cross-action@75c99e41b35b3e8ba1f0885b0a02afebf6f58c27 # v2.0.1
+        with:
+          skip-sdk: 'true'
+          app-name: snout
+          bundle-id: io.github.snout.desktop
+          version: ${{ steps.bundle.outputs.version }}
+          app-bundle: staging/snout.app
+          build-dmg: 'false'
+          strip-symbols: 'false'
+          build-updater-archive: 'true'
+          output-dir: signed
+      - name: Check signature resources, updater layout and architecture
+        env:
+          ARCHIVE: ${{ steps.apple.outputs.updater-archive-paths }}
+          VERSION: ${{ steps.bundle.outputs.version }}
+          FILENAME: snout-desktop-v${{ steps.bundle.outputs.version }}-macos-${{ matrix.arch }}.tar.gz
+        run: |
+          python3 scripts/desktop/verify_macos.py "$ARCHIVE" "$TARGET" "$VERSION"
+          mkdir dist
+          mv "$ARCHIVE" "dist/$FILENAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.prefix }}-desktop-${{ env.TARGET }}
+          path: dist/snout-desktop-*.tar.gz
+          if-no-files-found: error

@@ -11,6 +11,8 @@ import tomllib
 import unittest
 import zipfile
 
+from verify_macos import verify
+
 
 SCRIPT = Path(__file__).resolve().parent.parent / "package-desktop.py"
 SPEC = importlib.util.spec_from_file_location("package_desktop", SCRIPT)
@@ -63,6 +65,42 @@ class DesktopPackageTests(unittest.TestCase):
             self.assertIn("StartupWMClass=io.github.snout.desktop\n", entry)
             self.assertNotIn(f"{prefix}/bin/snout", archive.getnames())
             self.assertEqual(json.load(archive.extractfile(f"{prefix}/nsh/app.json")), {"id": PACKAGER.APP_ID, "version": self.version})
+
+    def test_stage_app_for_external_signing(self):
+        target = "aarch64-apple-darwin"
+        self.create_binary(target)
+        app = PACKAGER.package_desktop(
+            target, self.version, self.target_dir, self.output_dir, stage_app=True
+        )
+        self.assertEqual(list(self.output_dir.iterdir()), [app])
+        self.assertEqual(app.name, "snout.app")
+        self.assertEqual((app / "Contents/MacOS/snout-desktop").read_bytes(), self.binary_content)
+        self.assertTrue((app / "Contents/Resources/nsh/app.json").is_file())
+
+    def test_signed_updater_contract(self):
+        target = "aarch64-apple-darwin"
+        self.binary_content = bytes.fromhex("cf fa ed fe 0c 00 00 01")
+        self.create_binary(target)
+        app = PACKAGER.package_desktop(
+            target, self.version, self.target_dir, self.output_dir, stage_app=True
+        )
+        signature = app / "Contents/_CodeSignature/CodeResources"
+        signature.parent.mkdir()
+        signature.write_bytes(b"fixture")
+        archive = self.output_dir / "signed.tar.gz"
+        with tarfile.open(archive, "w:gz") as package:
+            package.add(app, arcname=app.name, filter=self.executable_mode)
+        verify(archive, target, self.version)
+        with self.assertRaisesRegex(ValueError, "Mach-O"):
+            verify(archive, "x86_64-apple-darwin", self.version)
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            verify(archive, target, "0.0.1")
+
+    @staticmethod
+    def executable_mode(member):
+        if member.name.endswith("/snout-desktop"):
+            member.mode = 0o755
+        return member
 
     def test_macos_archives_have_app_bundle_and_versioned_plist(self):
         for architecture in ["x86_64", "aarch64"]:

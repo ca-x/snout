@@ -135,16 +135,34 @@ jobs:
           workspaces: desktop -> target
       - run: cargo test --manifest-path desktop/Cargo.toml --locked --no-default-features --all-targets
       - run: cargo build --manifest-path desktop/Cargo.toml --locked --release --bin snout-desktop --target ${{ matrix.target }}
+      - name: Transfer macOS binary for Apple packaging
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: desktop/target/${{ matrix.target }}/release/snout-desktop
+          if-no-files-found: error
+          retention-days: 1
       - name: Package native desktop
+        if: runner.os != 'macOS'
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: python scripts/package-desktop.py --target ${{ matrix.target }} --output-dir dist --tag "$RELEASE_TAG"
       - uses: actions/upload-artifact@v7
+        if: runner.os != 'macOS'
         with:
           name: release-desktop-${{ matrix.target }}
           path: dist/snout-desktop-*
           if-no-files-found: error
+
+  package-macos:
+    needs: build-desktop
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package-macos.yml
+    with:
+      prefix: release
 
   publish-release:
     name: Publish GitHub Release
@@ -155,6 +173,7 @@ jobs:
       - build-macos
       - build-windows-x86_64
       - build-desktop
+      - package-macos
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8

@@ -4,7 +4,7 @@
 
 Snout is a native Rime maintenance workbench for Linux, macOS and Windows. The
 main task is understanding the installed scheme and updating its components.
-Keep the NSH 0.11.1 Rust backend, system window chrome, fonts, scrolling, text
+Keep the NSH 0.12.0 Rust backend, system window chrome, fonts, scrolling, text
 input and file dialogs. Desktop and CLI/TUI share freshness and operation state,
 with presentation adapted to native controls and terminal cells respectively.
 

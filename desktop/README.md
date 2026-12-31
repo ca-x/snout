@@ -4,8 +4,8 @@
 
 # snout desktop
 
-A native Rust input-method workbench built with NSH 0.11.1 and
-[NSH UI 0.2.0](https://ui.nsh.dev/). No webview, JavaScript
+A native Rust input-method workbench built with NSH 0.12.0 and
+[NSH UI 0.3.0](https://ui.nsh.dev/). No webview, JavaScript
 runtime, browser assets, or NSH dependencies are added to the root CLI package.
 This directory is a separate Cargo workspace; it consumes `snout` through a path
 dependency.
@@ -183,9 +183,11 @@ it; fixed-rounding themes do not pretend to offer a toggle.
 - Future stable tag releases generate `latest.json` from all four desktop and five terminal payloads
   before `SHA256SUMS`; CI uploads the update manifest last. No manual manifest editing
   is needed. GitHub HTTPS is the trust root; these manifests are not independently signed.
-  macOS packaging applies ad-hoc signing so installer validation can run; Developer ID
+  CI builds both macOS targets on macOS and stages their bundles on Linux.
+  `apple-cross-action` signs them ad hoc and creates the updater archives without
+  downloading another SDK. Local macOS packaging uses `codesign`. Developer ID
   signing/notarization is still needed for trusted distribution to other Macs.
-- The desktop pins NSH and `nsh-updater` to 0.11.1. Snout checks the manifest
+- The desktop pins NSH and `nsh-updater` to 0.12.0. Snout checks the manifest
   application ID before the updater evaluates the version and platform.
   The desktop consumes the shared library without its default `tui` feature.
 

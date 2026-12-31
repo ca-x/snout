@@ -124,13 +124,31 @@ jobs:
           workspaces: desktop -> target
       - run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets --target ${{ matrix.target }} -- -D warnings
       - run: cargo build --manifest-path desktop/Cargo.toml --locked --release --bin snout-desktop --target ${{ matrix.target }}
+      - name: Transfer macOS binary for Apple packaging
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: desktop/target/${{ matrix.target }}/release/snout-desktop
+          if-no-files-found: error
+          retention-days: 1
       - name: Package native desktop
+        if: runner.os != 'macOS'
         run: python scripts/package-desktop.py --target ${{ matrix.target }} --output-dir dist
       - uses: actions/upload-artifact@v7
+        if: runner.os != 'macOS'
         with:
           name: snout-desktop-${{ matrix.target }}
           path: dist/snout-desktop-*
           if-no-files-found: error
+
+  package-macos:
+    needs: desktop-native
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package-macos.yml
+    with:
+      prefix: snout
 
   build-linux:
     name: Build Linux x86_64
